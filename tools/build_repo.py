@@ -47,7 +47,7 @@ PACKAGES = [
                 "preview, and lets you quarantine (move to a <folder>_trails folder next to the scanned "
                 "one) or erase them one by one with confirmation. With WBPP, the frames can be kept "
                 "instead: the pipeline builder StarlinkSweeper-PipelineBuilder.js masks only the pixels of the "
-                "trails, in copies of the registered frames. Parallel scan on all the processors. "
+                "trails, those of geostationary satellites included, in copies of the registered frames. Parallel scan on all the processors. "
                 "Installs under Script > JPS > StarlinkSweeper.",
     },
 ]

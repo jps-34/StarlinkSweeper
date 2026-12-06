@@ -31,7 +31,8 @@ for ( var i = 0; i < res.results.length; ++i )
 {
    var r = res.results[i];
    out.push( JSON.stringify( { file: File.extractName( r.file ), score: r.score, candidates: r.candidates,
-      directions: r.directions, trails: r.trails.length, far: r.far, rejected: r.rejected, pixels: r.pixels,
+      directions: r.directions, trails: r.trails.length, far: r.far, rejected: r.rejected, short: r.short,
+      lengthChecked: r.lengthChecked, extended: r.extended, bridged: r.bridged, bridgedLength: r.bridgedLength, crossDropped: r.crossDropped, crossFaint: r.crossFaint, crossRatios: r.crossRatios, pixels: r.pixels,
       fraction: r.fraction, maskBytes: r.maskBytes, seconds: r.seconds,
       widths: r.trails.map( t => 2 * t.width ), angles: r.trails.map( t => +t.geometry.angle.toFixed( 2 ) ) } ) );
 }

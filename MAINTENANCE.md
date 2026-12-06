@@ -186,6 +186,77 @@ Notes: PixInsight does not follow symbolic links to frames; build test folders w
 the `-r="script,arg,..."` argument, a `;` makes the automation instance hang (it waits forever):
 `tests/probe_mask_pi.js` therefore takes its options as `name=value+name=value`.
 
+### The method in detail
+
+The READMEs give the method in short. With the figures:
+
+**Masking (WBPP pipeline builder).** On each registered frame, the scan of the dialog runs on the mean of the
+channels with the bins of the registration borders (pixels at 0) left out, so that their edges are
+not taken for lines, and with every line kept. Candidate lines score 18 or more (the list of the
+dialog starts at 20: masking a few pixels costs little, a trail left in costs a band in the
+master). Along each direction found, the trail detector of ClarkeMask (`StarlinkSweeperMaskCore.js`,
+a copy of its core) works on the 2x2 mean of the frame: it rectifies the frame along the direction,
+finds each thin trail (each member of a train separately, a slight bend allowed: long low-orbit trails
+are not perfectly straight), measures where it rises above the noise (down to 0.5 σ per pixel on each
+side: the wings) and where it ends, and draws the mask at full
+resolution, 4 px wider on each side and 16 px longer at each end. Only the trails within 120 px of
+a candidate line are masked. Each trail is then followed past the ends the detector found, segment
+by segment, as long as its profile across the line still shows a thin peak on the line (at least 4
+errors above the background, both sides back at the background); up to two segments without it are
+bridged when it shows again beyond them. A faint trail is so masked along its whole length. Last, a
+line whose two ends lie inside the frame is masked only when it is at least as long as a motion of
+7.5 arcsec/s (half the apparent motion of a geostationary satellite) during the exposure: a trail that
+starts and ends inside the frame lasted the whole exposure. The exposure and the image scale come from
+the FITS keywords of each frame (`EXPTIME` or `EXPOSURE`, `FOCALLEN`, `XPIXSZ`, `XBINNING`); without
+them the length is not checked, and the log says so (see *Requirements* in the README). An end closer than 64 px to the edge of the data
+reaches it. A trail kept is then masked without gaps: between two of its pieces on the same line, the
+gap is masked too. Its ends are not extended, since a satellite can enter the shadow of the Earth inside
+the frame. A geostationary trail whole inside the frame (both ends inside, as long as the sidereal motion
+during the exposure) is never joined to another: geostationary satellites line up along the Clarke belt.
+Last, every frame of the group having been searched, each line kept is compared with the other frames:
+it is measured again along the same line (same angle, position and ends) on up to 24 other registered
+frames of the group, at the resolution of the detector. A satellite crosses a place of the sky once, so
+nothing is there on the other frames. A line found at the same place on the other frames is part of the
+sky and is not masked, nor a line that does not show as a thin trail on its own frame (at least two
+sections of it standing out). Each line is measured against the background right beside it, position
+by position along it, so that a bright area along the way neither hides a trail nor makes one. This check
+needs at least 5 frames in the group; with fewer, the log says that it was skipped. For the lines found
+by the scan, it is not made near the geostationary belt: geostationary satellites follow one another
+along it, so another one can lie where a trail was on the other frames. These lines, on a frame whose field may hold the belt (from the
+declination in its header, `DEC` or `OBJCTDEC`, the image scale and the latitude of the site, `SITELAT`,
+or every latitude without it), are all masked, as is, anywhere, a whole geostationary trail. Without the
+declination or the image scale in the header, they are not compared either, and the log says so.
+
+So the strategy depends on where the field lies. Outside the belt, the lines kept are compared with
+the other frames. On the belt (the field may hold it, from the declination of the frame and the latitude
+of the site), or when the header does not tell, every line found by the scan is masked without comparison, and a
+whole geostationary trail (both ends inside the frame, as long as the sidereal motion during the
+exposure) is never unmasked, nor joined to another one when the gaps of a trail are filled.
+
+On the belt, a second search follows the scan. A geostationary trail often begins or ends inside the
+frame, and the scan, made for lines that cross the frame, can miss it. So each frame whose field may
+hold the belt is searched again along the direction of the belt, with the detector of ClarkeMask. The
+direction comes from the astrometric solution of the group when a frame has one (the registration
+reference first; a mirrored solution is detected and corrected), otherwise from the trails that the
+scan found along one direction on at least 3 frames of the group, otherwise from the rotation angle of
+the camera written in the header (`OBJCTROT`, `ROTATANG`; that of the registration reference). The header
+does not tell whether the image is mirrored, so the search is then made along both possible directions,
+and the log says how many lines were kept along each, with `**` when no trail confirms the angle. The
+search covers 6° on either side
+of that direction, since the inclined geosynchronous satellites cross the belt at an angle (and up to 7°
+for a trail of the length a satellite of the belt leaves during the exposure). It also picks up lines that
+are not trails, the diffraction spikes of bright stars for instance. So each line it finds is kept only
+when it shows as a thin trail on its own frame, over at least three quarters of its length, and is
+absent from the other frames at the same place. A line that is absent from the other frames but shows on
+a part of its length only is not masked, and the log marks it with `**` and names its frame: most often
+it lies at a slight angle across a trail that is masked anyway. Comparing is safe for these lines: what belongs to the sky is there on nearly every frame, another
+satellite of the belt on a few frames at most, and a line is taken for sky only when it is found on
+three quarters of the other frames. The test is stricter for them than for the lines of the scan: the
+other frames must show almost nothing at the place of the line. A line that could not be compared is not masked, and the log says how many. The lines found by
+the scan are masked as before. When nothing tells the direction of the belt, or with fewer than 5
+frames in the group, this second search is not made and the log says so. Outside the belt nothing
+changes.
+
 ## 6. Validating a change to the detector
 
 The numeric core is the section of `scripts/StarlinkSweeperCore.js` between the `numeric core` and

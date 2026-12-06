@@ -10,12 +10,12 @@
  * ClarkeMask (https://github.com/jps-34/ClarkeMask, commit 67f3df3), unchanged
  * except for the names of the factory (StarlinkSweeperMaskCoreFactory) and of
  * the namespace (StarlinkSweeperMaskCore), so that both scripts can be loaded
- * side by side. StarlinkSweeper only calls detect(), binMean2() and
- * rasterize(): along each direction found by its own scan, detect() finds every
- * trail (each member of a Starlink train separately), its width and its ends;
- * rasterize() draws the masks at full resolution. The functions about
- * geostationary trails (detectAll, length report) are kept unused, so that the
- * copy can be refreshed from ClarkeMask as a whole.
+ * side by side. Along each direction found by the scan of StarlinkSweeper,
+ * detect() finds every trail (each member of a Starlink train separately), its
+ * width and its ends; rasterize() draws the masks at full resolution. Near the
+ * geostationary belt, detectAll() searches again along the direction of the
+ * belt, as in ClarkeMask. The whole file is kept, so that the copy can be
+ * refreshed from ClarkeMask as a whole.
  *
  * Original description (ClarkeMaskCore.js):
  * Numeric core of ClarkeMask: detection of geostationary satellite trails and

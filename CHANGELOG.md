@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.0, project SG1 (2026-12-06)
+
+**A major version.** I am very happy to release it: sooner than planned, StarlinkSweeper and
+ClarkeMask are merged. In WBPP, one pipeline builder now masks the trails of any field, on the
+geostationary belt or away from it. ClarkeMask stays available as a tool of its own.
+
+Many improvements came with it, because I was able to work on varied sets of frames: fields on the
+geostationary belt, long focal lengths, long exposures, and Newtonian telescopes with the diffraction
+spikes they give to bright stars. Some of these frames were shared by AIP with its members.
+
+* Geostationary trails are found and masked, also when they begin or end inside the frame, as are
+  those of the inclined geosynchronous satellites.
+* The method adapts to the field by itself, on the belt or away from it: nothing to choose.
+* Diffraction spikes of bright stars are well handled: they are not taken for trails.
+* What belongs to the sky is left alone: a line also present on the other frames is not masked.
+* Faint trails are masked along their whole length, without gaps.
+* Long focal lengths and long exposures are well handled.
+* When the tool is not sure of a line, it does not mask it and says so in the log.
+* A tick box in the window of the script switches the search along the geostationary belt off in WBPP.
+* The window of the script shows the path of the pipeline builder right when the folder of the script
+  has accented letters in its name.
+
 ## 1.5.1 (2026-11-26)
 * The script and its update repository are signed with my Certified PixInsight Developer identity,
   `jps-34`. No change to the behaviour. If PixInsight reports an unknown code signing identity,

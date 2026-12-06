@@ -25,7 +25,7 @@
 
 ( function()
 {
-   var TESTED_WBPP = [ "3.2.0" ];
+   var TESTED_WBPP = [ "3.2.0", "3.2.2" ];
    var root = engine.outputDirectory + "/StarlinkSweeper";
    var copyRoot = root + "/copies";
    var written = [];
@@ -246,12 +246,17 @@
                log( "registration did not complete for this group: nothing masked" );
                return OperationBlockStatus.DONE;
             }
-            var frames = group.activeFrames(), paths = [];
+            var frames = group.activeFrames(), paths = [], reference = "";
             var wrong = checkFrames( frames );
             if ( wrong.length > 0 )
                return fail( wrong );
             for ( var i = 0; i < frames.length; ++i )
+            {
                paths.push( frames[i].current );
+               // the registration reference: its astrometric solution, if any, is read first
+               if ( frames[i].isReference === true && reference == "" )
+                  reference = frames[i].current;
+            }
             if ( paths.length == 0 )
                return OperationBlockStatus.DONE;
             var version = BPP.Version && BPP.Version.WBPP_VERSION;
@@ -261,9 +266,19 @@
             if ( TESTED_WBPP.indexOf( version ) < 0 )
                log( "** WBPP " + version + " has not been tested with this builder (tested: " + TESTED_WBPP.join( ", " )
                     + "); the parts it relies on were checked" );
+            // The search along the geostationary belt can be switched off in the window of the script
+            // (setting StarlinkSweeper/beltSearch); on when the setting was never written.
+            var beltSearch = Settings.read( "StarlinkSweeper/beltSearch", DataType.Boolean );
+            if ( !Settings.lastReadOK )
+               beltSearch = true;
+            if ( !beltSearch )
+               log( "   search along the geostationary belt switched off in the window of StarlinkSweeper (Masking in " +
+                    "WBPP): geostationary trails beginning or ending inside the frame are not searched" );
             var res = StarlinkSweeperMaskEngine.processGroup( paths, {
                outputDir: root + "/" + folder,
                copyDir: copyRoot + "/" + folder,
+               reference: reference,
+               geoPass: beltSearch,
                log: function( s ) { log( "   " + s ); }
             } );
             if ( res.failed.length > 0 )

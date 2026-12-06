@@ -6,7 +6,7 @@
    without confirmation.
 
 /*
- * StarlinkSweeper.js  v1.5.1
+ * StarlinkSweeper.js  v2.0.0
  * Copyright (c) 2026 Jacques Pouyaud.
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Free software under the GNU General Public License, version 3 or (at your
@@ -15,6 +15,9 @@
  * under the direction of Jacques Pouyaud.
  * https://github.com/jps-34/StarlinkSweeper
  *
+ * v2.0.0: project SG1: the masking in WBPP also finds the trails of geostationary
+ *   and geosynchronous satellites, with the method of ClarkeMask, whatever the
+ *   field; a tick box switches that search off.
  * v1.5.1: signed with the CPD identity jps-34; no change to the behaviour.
  * v1.5.0: profile test of the detected lines (edges and wide structures are no
  *   longer taken for trails); the pipeline builder stops the run when WBPP's
@@ -104,8 +107,35 @@
 CoreApplication.ensureMinimumVersion( 1, 9, 6 );
 
 var TITLE = "StarlinkSweeper";
-var VERSION = "1.5.1";
-var SCRIPT_DIR = File.extractDrive(#__FILE__) + File.extractDirectory(#__FILE__);
+var VERSION = "2.0.0";
+// #__FILE__ can lose the letters outside ASCII of the path of the script (an accented folder name comes back
+// with a replacement character for each of them). The folder is then found again on disk: each part of the
+// path that does not exist is matched against the folders of its parent, the lost letters standing for any
+// characters. The path is left as it is when no folder, or more than one, matches.
+function existingDirectory(path) {
+   if (File.directoryExists(path)) return path;
+   var parts = path.split("/"), dir = parts[0];   // "" on Unix, the drive on Windows
+   for (var i = 1; i < parts.length; ++i) {
+      var next = dir + "/" + parts[i];
+      if (!File.directoryExists(next)) {
+         var pieces = parts[i].split(/[^\x20-\x7E]+/);
+         for (var k = 0; k < pieces.length; ++k) pieces[k] = pieces[k].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+         var pattern = new RegExp("^" + pieces.join(".+") + "$"), found = [], ff = new FileFind;
+         if (pieces.length > 1 && ff.begin(dir + "/*")) {
+            do {
+               if (ff.isDirectory && ff.name != "." && ff.name != ".." && pattern.test(ff.name)) found.push(ff.name);
+            } while (ff.next());
+            ff.end();
+         }
+         if (found.length != 1) return path;
+         next = dir + "/" + found[0];
+      }
+      dir = next;
+   }
+   return dir;
+}
+
+var SCRIPT_DIR = existingDirectory(File.extractDrive(#__FILE__) + File.extractDirectory(#__FILE__));
 var PIPELINE_BUILDER = SCRIPT_DIR + "/StarlinkSweeper-PipelineBuilder.js";   // masking option, selected in WBPP
 
 // Parameters, detection core, file reading and parallel scan: StarlinkSweeperCore.js
@@ -189,7 +219,7 @@ function writeSetting(key, type, value) {
 }
 
 // the last four belong to the Python option of 1.1.x: removed by Reset as well (not the language)
-var SETTING_KEYS = ["alert", "folder", "recursive", "lightsOnly", "threads", "external", "pythonPath", "cliPath", "workers"];
+var SETTING_KEYS = ["alert", "folder", "recursive", "lightsOnly", "threads", "beltSearch", "external", "pythonPath", "cliPath", "workers"];
 
 // ----------------------------------------------------------------- language
 // Interface in English or French: the choice is remembered (setting
@@ -472,9 +502,10 @@ constructor() {
    this.resetButton.icon = this.scaledResource(":/process-interface/reset.png");
    this.resetButton.setScaledFixedSize(24, 24);
    this.resetButton.toolTip = L("<p>Réinitialiser : remettre chaque réglage à sa valeur par défaut et oublier ceux "
-      + "mémorisés (niveau rouge, options, threads, dernier dossier). Les résultats de l'analyse en cours sont gardés, "
-      + "la langue aussi.</p>", "<p>Reset: put every setting back to its default and forget the remembered ones "
-      + "(red level, options, threads, last folder). The results of the current scan are kept, and the language.</p>");
+      + "mémorisés (niveau rouge, options, threads, recherche le long de la ceinture, dernier dossier). Les "
+      + "résultats de l'analyse en cours sont gardés, la langue aussi.</p>",
+      "<p>Reset: put every setting back to its default and forget the remembered ones (red level, options, threads, "
+      + "search along the belt, last folder). The results of the current scan are kept, and the language.</p>");
    this.resetButton.onClick = function () { self.resetSettings(); };
 
    // PixInsight shrinks a push button below the width of its text when the row is
@@ -575,6 +606,34 @@ constructor() {
    this.wbppEdit.readOnly = true;
    this.wbppEdit.text = PIPELINE_BUILDER;
    this.wbppEdit.toolTip = wbppTip;
+   // The pipeline builder reads this setting (StarlinkSweeper/beltSearch) at each run of WBPP: written at
+   // once, so that it holds however the window is closed.
+   this.beltCheck = new CheckBox(this);
+   this.beltCheck.text = L("Chercher aussi le long de la ceinture géostationnaire",
+                           "Also search along the geostationary belt");
+   this.beltCheck.checked = readSetting("beltSearch", DataType.Boolean, true);
+   this.beltCheck.toolTip = L("<p>Quand le champ peut contenir la ceinture géostationnaire, le masquage dans WBPP "
+      + "cherche une deuxième fois sur chaque brute, le long de la direction de la ceinture : il trouve ainsi les "
+      + "traînées géostationnaires qui commencent ou finissent dans l'image, et celles des satellites géosynchrones "
+      + "inclinés, que l'analyse dans toutes les directions peut manquer. Une ligne trouvée de cette façon n'est "
+      + "masquée que si elle ressort comme une traînée fine sur sa brute et qu'elle est absente des autres brutes du "
+      + "groupe.</p>"
+      + "<p>Coché par défaut. Hors de la ceinture, cette recherche n'est pas faite, que la case soit cochée ou non. "
+      + "Décocher pour ne masquer que ce que trouve l'analyse dans toutes les directions.</p>"
+      + "<p>Le journal du passage (<i>StarlinkSweeper.log</i>) dit ce que la recherche a trouvé et gardé ; les lignes "
+      + "qui commencent par <b>**</b> signalent ce dont elle n'est pas sûre.</p>"
+      + "<p>Ce réglage ne concerne que le masquage dans WBPP : la liste de cette fenêtre ne l'utilise pas.</p>",
+      "<p>When the field may hold the geostationary belt, the masking in WBPP searches each frame a second time, "
+      + "along the direction of the belt: this finds the geostationary trails that begin or end inside the frame, "
+      + "and those of the inclined geosynchronous satellites, which the scan in every direction can miss. A "
+      + "line found this way is masked only when it shows as a thin trail on its own frame and is absent from the "
+      + "other frames of the group.</p>"
+      + "<p>Ticked by default. Outside the belt this search is not made, ticked or not. Untick to mask only what "
+      + "the scan in every direction finds.</p>"
+      + "<p>The log of the run (<i>StarlinkSweeper.log</i>) says what the search found and kept; the lines starting "
+      + "with <b>**</b> report what it is not sure of.</p>"
+      + "<p>This setting is only for the masking in WBPP: the list of this window does not use it.</p>");
+   this.beltCheck.onCheck = function (checked) { writeSetting("beltSearch", DataType.Boolean, checked); };
    this.wbppBox = new GroupBox(this);
    this.wbppBox.title = L("Masquage dans WBPP (recommandé)", "Masking in WBPP (recommended)");
    this.wbppBox.sizer = new VerticalSizer;
@@ -582,6 +641,7 @@ constructor() {
    this.wbppBox.sizer.spacing = 4;
    this.wbppBox.sizer.add(this.wbppLabel);
    this.wbppBox.sizer.add(this.wbppEdit);
+   this.wbppBox.sizer.add(this.beltCheck);
 
    // ---- layout
    var leftSizer = new VerticalSizer;
@@ -718,6 +778,7 @@ saveSettings() {
    writeSetting("recursive", DataType.Boolean, this.recursiveCheck.checked);
    writeSetting("lightsOnly", DataType.Boolean, this.lightsOnlyCheck.checked);
    writeSetting("threads", DataType.Int32, this.threads);
+   writeSetting("beltSearch", DataType.Boolean, this.beltCheck.checked);
    if (this.folder.length) writeSetting("folder", DataType.String, this.folder);
 }
 
@@ -729,6 +790,7 @@ resetSettings() {
    this.lightsOnlyCheck.checked = true;
    this.threads = 0;
    this.threadsSpin.value = 0;
+   this.beltCheck.checked = true;
    this.updateScannerUi();
    this.rebuildList();
    console.writeln(TITLE + ": settings reset to defaults.");

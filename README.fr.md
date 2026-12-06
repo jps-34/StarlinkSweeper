@@ -1,19 +1,27 @@
+```text
+  .-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.
+
+            .
+       _.-"d8b"-._           .o8888888bo,        .od888888boo    ood88888
+    .'    d888b    `.       d88888888888b      .d888888888888b   88888888
+   /     d8888b      \     d8888""""""Y8b     .88888P""""""88b   8"""8888
+  /     d888888b      \    8888b             .88888`        '`       8888
+ |     d88888888b      |   88888o            d8888`                  8888
+ |    d8888888888b     |   '88888888boo      88888                   8888
+ |    888888888888     |    'Y8888888888b    88888     8888888       8888
+ |   d888888888888b    |       """8888888b   88888     8888888       8888
+  \ d8888888P"""888   /             '88888   d8888,      d8888       8888
+   \d8888"       '8b /     o,        d8888   '88888,     d8888       8888
+   d888"`-.    .-' Yb      888boooood8888b    '88888booood8888   .ooo8888oooo
+   d8"     """"     Y      8888888888888P      'Y8888888888888   888888888888
+  dP'                '      ""Y8888888"`         '"Y888888""`    888888888888
+  '
+
+            S t a r l i n k S w e e p e r   +   C l a r k e M a s k
+  .-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.-=.
+```
+
 # StarlinkSweeper
-
-**<ins>La version 1.4.0 change la méthode du masquage dans WBPP, et l'endroit où on le choisit. Il
-n'utilise plus d'Event Script : dans WBPP, onglet *Pipeline*, décocher *Event Script* et choisir
-`StarlinkSweeper-PipelineBuilder.js` dans *Pipeline builder* à la place. Les fichiers de WBPP ne sont
-plus modifiés.</ins>**
-
-## Masquage qui préserve le SNR
-
-> **Tes brutes traversées par une traînée n'ont plus à partir à la poubelle.** Avec WBPP, un
-> pipeline builder garde les brutes traversées par une traînée de satellite et masque
-> seulement les pixels de la traînée, ailes comprises. Le reste de la brute entre toujours dans
-> l'intégration, donc le rapport signal sur bruit du master est presque intact, alors que la
-> quarantaine perd la brute en entier. C'est une grosse amélioration par rapport à la quarantaine,
-> accessible pour l'instant uniquement via une intégration WBPP : voir
-> [Masquage dans WBPP](#masquage-dans-wbpp-garder-les-brutes).
 
 **Un script PixInsight qui trouve les brutes traversées par des traînées de satellites, pour les
 écarter de l'intégration.** Tu le pointes sur le dossier de tes brutes, tu lances le scan, tu
@@ -24,6 +32,34 @@ masque seulement les pixels de leurs traînées (voir *Masquage dans WBPP*).
 *Balaie les traînées que la constellation d'un certain milliardaire laisse sur tes brutes.*
 
 *English version: [README.md](README.md)*
+
+## Version 2 : projet SG1
+
+**Je suis très heureux d'annoncer cette version 2 : elle réunit StarlinkSweeper et
+[ClarkeMask](https://github.com/jps-34/ClarkeMask) (traînées géostationnaires).** Dans WBPP, un seul
+pipeline builder masque maintenant les traînées de n'importe quel champ, sur la ceinture
+géostationnaire ou loin d'elle, sans rien avoir à choisir.
+
+Elle a été validée sur des jeux de brutes hétérogènes : champs sur la ceinture géostationnaire,
+longues focales, longues poses, télescopes de Newton et leurs aigrettes. Les premiers résultats sont
+très prometteurs. ClarkeMask reste disponible comme outil à part, pour une liste de brutes alignées
+hors de WBPP.
+
+![Un satellite géosynchrone sur une brute entière, et son masque](docs/example_geosynchronous_masked.png)
+
+*Un satellite géosynchrone sur une pose de 300 s. En haut, la brute entière : la traînée est le petit
+trait dans le cadre rouge, en bas à droite. Elle commence et finit dans le champ, aussi longue que le
+déplacement du satellite pendant la pose. En bas, la même traînée de près (*Zoom*), et son masque en rouge (*Mask*).*
+
+## Masquage qui préserve le SNR
+
+> **Tes brutes traversées par une traînée n'ont plus à partir à la poubelle.** Avec WBPP, un
+> pipeline builder garde les brutes traversées par une traînée de satellite et masque
+> seulement les pixels de la traînée, ailes comprises. Le reste de la brute entre toujours dans
+> l'intégration, donc le rapport signal sur bruit du master est presque intact, alors que la
+> quarantaine perd la brute en entier. C'est une grosse amélioration par rapport à la quarantaine,
+> accessible pour l'instant uniquement via une intégration WBPP : voir
+> [Masquage dans WBPP](#masquage-dans-wbpp-garder-les-brutes).
 
 ![Train Starlink détecté sur une brute bande étroite](docs/example_starlink_train.png)
 
@@ -41,8 +77,8 @@ qu'on étire fort. Le score qualité du logiciel de prétraitement ne la voit pa
 traînée ne change ni le nombre d'étoiles, ni la FWHM, ni la rondeur, donc la brute est gardée.
 
 Quand on n'a pas assez de brutes, la meilleure solution est de virer la brute contaminée de
-l'intégration. StarlinkSweeper la trouve. Avec WBPP, on n'a même plus à sacrifier la brute :
-l'option de masquage la garde et n'écarte que les pixels de la traînée, ailes comprises.
+l'intégration. StarlinkSweeper la trouve ; avec WBPP, il masque la traînée à la place, et la brute
+est gardée.
 
 ## Ce qu'il fait
 
@@ -76,9 +112,20 @@ scannés.
 | Fichier | PixInsight |
 |---|---|
 | `scripts/StarlinkSweeper.js` + `scripts/StarlinkSweeperCore.js` (boîte : scan, quarantaine) | 1.9.6 et suivants |
-| `scripts/StarlinkSweeper-PipelineBuilder.js`, un seul fichier autonome (masquage dans WBPP) | 1.9.6 et suivants ; testé avec WBPP 3.2.0 |
+| `scripts/StarlinkSweeper-PipelineBuilder.js`, un seul fichier autonome (masquage dans WBPP) | 1.9.6 et suivants ; testé avec WBPP 3.2.0 et 3.2.2 |
 
 Entrée : brutes FITS ou XISF, mono ou CFA (lues brutes), calibrées ou non.
+
+**Recommandé pour le masquage : des en-têtes complets.** Chaque brute doit porter dans son en-tête FITS
+le temps de pose (`EXPTIME` ou `EXPOSURE`), la focale (`FOCALLEN`) et la taille des pixels (`XPIXSZ`,
+avec `XBINNING` en binning), ainsi que la déclinaison du champ (`DEC` ou `OBJCTDEC`) et la latitude du
+site (`SITELAT`). Les logiciels d'acquisition comme N.I.N.A. les écrivent. Le masquage s'en sert pour
+calculer la longueur qu'une traînée de satellite doit avoir sur la brute, et donc pour écarter les
+fausses détections, et pour savoir si le champ peut contenir la ceinture des géostationnaires. L'angle de
+rotation de la caméra (`OBJCTROT`, ou `ROTATANG`) aide aussi : sur la ceinture, il peut donner la direction
+de la ceinture quand rien d'autre ne la donne. Sans les premiers,
+ces vérifications sont sautées (le journal le dit) et une fausse détection peut être masquée. Si vos brutes ne les ont pas, ajoutez-les d'abord, par exemple avec le
+processus FITSHeader.
 
 ## Installation
 
@@ -87,7 +134,7 @@ Entrée : brutes FITS ou XISF, mono ou CFA (lues brutes), calibrées ou non.
 1. *Resources > Updates > Manage Repositories*, ajouter
    `https://jps-34.github.io/StarlinkSweeper/`
 2. *Resources > Updates > Check for Updates*, puis redémarrer PixInsight.
-3. Le script apparaît dans *Script > JPS > StarlinkSweeper* (*Script > Utilities* jusqu'à la 1.2.1).
+3. Le script apparaît dans *Script > JPS > StarlinkSweeper*.
 
 Le dépôt et le script sont signés avec mon identité de développeur certifié PixInsight, `jps-34`.
 Si PixInsight signale une **identité de signature inconnue** (*unknown code signing identity*) à
@@ -104,6 +151,14 @@ File*, soit ajouter son dossier avec *Script > Feature Scripts > Add* pour qu'il
 menu *Script > JPS*.
 
 ## Prise en main
+
+**Avec WBPP (recommandé) : les brutes sont gardées, les traînées sont masquées.**
+
+1. Dans WBPP, onglet *Pipeline*, cocher **Pipeline builder** et choisir
+   `StarlinkSweeper-PipelineBuilder.js`.
+2. Lancer WBPP comme d'habitude, sur toutes les brutes. Détails dans *Masquage dans WBPP*.
+
+**Avec tout autre logiciel d'empilement : les brutes traversées sont mises de côté.**
 
 1. **Lights folder** : choisir le dossier racine des brutes (un filtre, une cible ou toute la
    nuit, peu importe). *Include sub-folders* est coché par défaut. La quarantaine sera créée à
@@ -129,7 +184,8 @@ brutes*, *Include sub-folders* = *Sous-dossiers compris*, *Lights only* = *Lumi�
 above* = *Rouge dès*, *Scan* = *Analyser*, *Stop* = *Arrêter*, *Scanner* = *Analyse*, *Quarantine* =
 *Quarantaine*, *Quarantine all listed* = *Quarantaine de toute la liste*, *Quarantine red* =
 *Quarantaine rouges*, *Erase* = *Effacer*, *Open* = *Ouvrir*, *Export CSV* = *Exporter CSV*, *Masking
-in WBPP* = *Masquage dans WBPP*.
+in WBPP* = *Masquage dans WBPP*, *Also search along the geostationary belt* = *Chercher aussi le long de la
+ceinture géostationnaire*.
 
 ## Scan parallèle
 
@@ -204,12 +260,13 @@ l'enregistrement vient du cache de WBPP, mais la normalisation locale est recalc
 | **Lights only** | Coché par défaut : les fichiers dont l'en-tête `IMAGETYP` (ou `FRAME`, `FRAMETYP`) indique flat, dark ou bias sont ignorés et notés comme tels dans le rapport CSV. Les fichiers sans ce mot-clé sont scannés. Décocher pour tout scanner. |
 | **Red above** | Les brutes dont la meilleure traînée atteint ce score sont affichées en rouge : une traînée aussi forte n'est jamais une fausse alerte, **Quarantine red** les déplace toutes d'un coup. Les brutes entre le niveau de liste et cette valeur méritent un coup d'œil à l'aperçu. Le changer recolore la liste sans relancer le scan. |
 | **Threads** | Brutes analysées en même temps ; voir *Scan parallèle*. |
+| **Also search along the geostationary belt** | Pour le masquage dans WBPP seulement, coché par défaut : quand le champ peut contenir la ceinture géostationnaire, chaque brute est cherchée une deuxième fois le long de la direction de la ceinture (voir *Des satellites qui se suivent*). Décocher pour ne masquer que ce que trouve le scan dans toutes les directions. Hors de la ceinture, cette recherche n'est pas faite, coché ou non. |
 
 Brutes et lignes sont listées à partir d'un score fixe de 20. Le score est une significativité en
 unités du bruit de la brute elle-même (voir *Comment ça marche*), donc ce niveau ne dépend ni du
 temps de pose, ni du gain, ni de la caméra : une brute propre reste loin dessous, une traînée
-visible arrive plusieurs fois au-dessus. Niveau rouge, options, threads et dernier dossier sont
-mémorisés d'une session à l'autre ; le bouton **Reset** (en bas à gauche, à la manière
+visible arrive plusieurs fois au-dessus. Niveau rouge, options, threads, recherche le long de la
+ceinture et dernier dossier sont mémorisés d'une session à l'autre ; le bouton **Reset** (en bas à gauche, à la manière
 de PixInsight) les oublie tous et rétablit les valeurs par défaut.
 
 Quel que soit le niveau, regarder l'aperçu avant d'effacer.
@@ -247,31 +304,83 @@ couvrant qu'une partie du champ ; `tests/make_synthetic_subs.py`) et sur de vrai
 les traînées sont détectées et les brutes propres restent largement sous le niveau de liste ; seul
 le cas limite des filaments brillants s'en approche.
 
-**Masquage (pipeline builder de WBPP).** Sur chaque brute alignée, le scan ci-dessus tourne sur
-la moyenne des canaux, en laissant de côté les blocs des bords d'alignement (pixels à 0), dont les
-bords seraient pris pour des lignes, et en gardant toutes les lignes. Les lignes candidates ont un
-score de 15 ou plus (la liste de la boîte commence à 20 : masquer quelques pixels coûte peu, une
-traînée oubliée coûte une bande dans le master). Le long de chaque direction trouvée, le détecteur
-de traînées de ClarkeMask (`StarlinkSweeperMaskCore.js`, une copie de son cœur) travaille sur la
-moyenne 2x2 de la brute : il redresse la brute selon la direction, trouve chaque traînée fine
-(chaque satellite d'un train à part, une légère courbure admise : les longues traînées en orbite basse
-ne sont pas parfaitement droites), mesure jusqu'où elle dépasse le bruit (jusqu'à 0,5 σ par pixel de
-chaque côté : les ailes) et où elle s'arrête, et trace le masque en pleine résolution, élargi de
-4 px de chaque côté et allongé de 16 px à chaque bout. Seules les traînées à moins de 120 px d'une
-ligne candidate sont masquées.
+**Masquage (pipeline builder de WBPP).** Sur chaque brute alignée :
+
+1. Le scan ci-dessus cherche des lignes dans toutes les directions, un peu plus sensible que la liste
+   de la boîte : masquer quelques pixels coûte peu, une traînée oubliée coûte une bande dans le master.
+2. Le long de chaque direction trouvée, le détecteur de traînées de ClarkeMask trouve chaque traînée
+   fine (chaque satellite d'un train à part), mesure sa largeur, ailes comprises, et l'endroit où elle
+   finit, puis trace le masque en pleine résolution avec une petite marge.
+3. Une traînée faible est suivie au-delà des bouts trouvés d'abord, tant qu'elle reste visible, et
+   masquée sans trous.
+4. Une ligne qui commence et finit dans le champ n'est masquée que si elle est assez longue pour être
+   une traînée de satellite pendant cette pose (pose et échantillonnage lus dans l'en-tête).
+5. Chaque ligne gardée est comparée aux autres brutes du groupe : un satellite ne passe qu'une fois à
+   un endroit du ciel, donc une ligne retrouvée au même endroit sur les autres brutes fait partie du
+   ciel et n'est pas masquée. Il faut au moins 5 brutes dans le groupe.
+6. Sur la ceinture géostationnaire, les règles changent : voir plus bas.
+
+Les valeurs (seuils, marges, nombres de brutes) sont dans [MAINTENANCE.md](MAINTENANCE.md), en anglais.
+
+### Des satellites qui se suivent : trains Starlink et géostationnaires
+
+Les satellites arrivent souvent à la file, de deux façons qui demandent deux stratégies différentes.
+
+* **Les trains en orbite basse (Starlink).** Des satellites lancés ensemble traversent le champ côte à
+  côte, à quelques minutes d'écart : sur une brute, un faisceau de traînées parallèles. Chaque traînée
+  du faisceau est masquée à part (une seconde traînée à côté d'une ligne ne la cache pas). Ces satellites
+  vont vite et ne repassent jamais au même endroit du ciel sur les brutes suivantes : la comparaison avec
+  les autres brutes s'applique, et une ligne qu'on y retrouve est du ciel.
+* **Les géostationnaires.** Ils sont tous alignés sur une même ligne du ciel, la ceinture des
+  géostationnaires (ceinture de Clarke), et y glissent tous à la même vitesse, la vitesse sidérale : sur
+  chaque brute, une traînée aussi longue que ce mouvement pendant la pose, et sur la brute suivante, le
+  tronçon suivant de la même ligne. Certains partagent un même créneau orbital, à une fraction de degré
+  l'un de l'autre, et se suivent le long de la ceinture : sur la brute suivante, le second se trouve
+  exactement là où était le premier. Une comparaison avec les autres brutes y trouverait alors « quelque
+  chose au même endroit » et prendrait une vraie traînée pour du ciel.
+
+La stratégie dépend donc de l'endroit où se trouve le champ, que disent la déclinaison de la brute et
+la latitude du site :
+
+* **Loin de la ceinture**, les lignes gardées sont comparées aux autres brutes.
+* **Sur la ceinture**, ou quand l'en-tête ne le dit pas, toute ligne trouvée par le scan est masquée
+  sans comparaison. Puis chaque brute est cherchée une seconde fois le long de la direction de la
+  ceinture, et quelques degrés de part et d'autre pour les géosynchrones inclinés, avec le détecteur
+  de ClarkeMask : on trouve ainsi les traînées qui commencent ou finissent dans le champ, que le scan
+  peut manquer. Cette seconde recherche ramasse aussi des lignes qui ne sont pas des traînées, les
+  aigrettes des étoiles brillantes par exemple : une ligne qu'elle trouve n'est gardée que si elle
+  ressort comme une traînée fine sur la plus grande partie de sa longueur sur sa propre brute, et
+  qu'elle est absente des autres brutes.
+* **La direction de la ceinture** vient de la solution astrométrique du groupe quand une brute en a
+  une, sinon des traînées trouvées par le scan, sinon de l'angle de rotation de la caméra dans
+  l'en-tête. L'en-tête ne dit pas si l'image est en miroir : les deux directions possibles sont alors
+  cherchées.
+* **Quand l'outil n'est pas sûr** (une ligne qui ne ressort que sur une partie de sa longueur, une
+  direction qu'aucune traînée ne confirme, une ligne qui n'a pas pu être comparée), il ne masque pas,
+  et le journal le signale par `**`.
+
+La seconde recherche peut être coupée dans la boîte (voir *Réglages*). Hors de la ceinture, elle n'est
+jamais faite.
 
 ### Limites
 
-* Les traînées très faibles (sous environ 0,5 σ par pixel dans la brute) ne sont pas détectées ;
-  elles ne laissent rien de mesurable dans un master non plus.
+* Les traînées très faibles ne sont pas détectées : sous environ 1 σ par pixel dans la brute pour une
+  traînée fine, et davantage dans un champ chargé en structures brillantes. Dans un master de N brutes,
+  une telle traînée est encore N fois plus faible.
 * Des filaments de nébuleuse longs, brillants et très rectilignes peuvent s'approcher du niveau de
   liste. L'aperçu sert à ça.
-* Les traînées plus courtes qu'un quart du champ sont ignorées par construction.
+* Le scan de la boîte ignore, par construction, les traînées plus courtes qu'un quart du champ.
 * Masquage : une traînée doit couvrir environ un quart de la ligne qui la porte pour être trouvée (comme pour le
   scan) : une traînée courte est donc trouvée dans un coin, à partir d'environ un dixième du petit côté de
-  l'image, mais pas en plein champ. Une traînée qui pâlit par endroits peut être masquée en morceaux, avec de courts
-  intervalles non masqués. La référence de normalisation locale construite par WBPP à partir des
-  brutes masquées n'a pas été vérifiée à part (les masters, si).
+  l'image, mais pas en plein champ, sauf sur la ceinture géostationnaire, où la deuxième recherche trouve
+  les traînées qui commencent et finissent dans l'image. Au-delà du dernier morceau trouvé, une traînée qui s'éteint n'est
+  masquée que tant qu'elle reste visible. La référence de normalisation locale construite par WBPP
+  à partir des brutes masquées n'a pas été vérifiée à part (les masters, si).
+* Masquage : avec moins de 5 brutes dans un groupe, les lignes ne sont pas comparées aux autres brutes,
+  et seule la vérification de longueur écarte les fausses détections.
+* Masquage : une ligne dont les deux bouts sont dans le champ, plus courte que ne l'exige la vérification
+  de longueur, n'est pas masquée. Un météore ou un flash qui traverse le champ jusqu'au bord est masqué ;
+  celui qui s'allume et s'éteint à l'intérieur du champ ne l'est pas.
 * ImageAnalysis (PixInsight 1.9.6) : avec le masquage, ne rejetez pas de brutes sur sa propriété `Trails`
   (par exemple `Trails < 1`) : elles seraient perdues au lieu d'être masquées. WBPP n'utilise pas cette
   propriété ; les autres mesures d'ImageAnalysis ne sont pas concernées.
@@ -297,9 +406,17 @@ script, une application ou un tutoriel, merci de le citer par son nom avec un li
 C'est une demande, pas une condition de la licence ; quand le code lui-même est repris, la GPL
 impose déjà de conserver la mention de copyright.
 
-Rapports de bugs et suggestions bienvenus via les issues GitHub.
+## Retours et jeux d'images
+
+Rapports de bugs et suggestions bienvenus via les issues GitHub. Et si un résultat te paraît faux sur
+tes brutes (une traînée restée dans le master, quelque chose de masqué à tort), n'hésite pas à partager
+le jeu de brutes : c'est sur des jeux variés que l'outil progresse.
 
 ## Crédits
 
 *Code écrit par Claude (Anthropic), sous la direction de Jacques Pouyaud, qui a défini le besoin,
 l'a testé sur ses propres données et validé les résultats.*
+
+*Les améliorations du masquage de cette version viennent d'essais sur des jeux de brutes variés (champs
+sur la ceinture géostationnaire, longues focales, longues poses, télescopes de Newton) ; une partie de ces
+brutes a été mise à disposition de ses adhérents par AIP.*
