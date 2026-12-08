@@ -50,6 +50,13 @@ WBPP.
 red frame, lower right. It begins and ends inside the frame, as long as the motion of the satellite
 during the exposure. Bottom, the same trail close up (*Zoom*), and its mask in red (*Mask*).*
 
+![The low rejection map of a master integrated with this version](docs/example_rejection_low_map.png)
+
+*The low rejection map of a hydrogen-alpha master integrated with this version (PixInsight view at 1:8).
+The masked pixels are set to zero and the integration rejects them as low values, so this map shows
+exactly what was masked. In a single campaign: the short, parallel trails of geostationary satellites, a
+Starlink train and other low-orbit satellites.*
+
 ## SNR-preserving masking
 
 > **Your trailed frames no longer have to be thrown away.** With WBPP, a pipeline builder keeps the

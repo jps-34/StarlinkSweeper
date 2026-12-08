@@ -51,6 +51,13 @@ hors de WBPP.
 trait dans le cadre rouge, en bas à droite. Elle commence et finit dans le champ, aussi longue que le
 déplacement du satellite pendant la pose. En bas, la même traînée de près (*Zoom*), et son masque en rouge (*Mask*).*
 
+![La carte de rejet bas d'un master intégré avec cette version](docs/example_rejection_low_map.png)
+
+*La carte de rejet bas d'un master hydrogène alpha intégré avec cette version (vue PixInsight au 1:8).
+Les pixels masqués valent zéro et l'intégration les rejette comme valeurs basses : la carte montre donc
+exactement ce qui a été masqué. Dans une seule campagne : les traînées courtes et parallèles de
+satellites géostationnaires, un train Starlink et d'autres satellites en orbite basse.*
+
 ## Masquage qui préserve le SNR
 
 > **Tes brutes traversées par une traînée n'ont plus à partir à la poubelle.** Avec WBPP, un
