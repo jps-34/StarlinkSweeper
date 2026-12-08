@@ -6,7 +6,7 @@
    without confirmation.
 
 /*
- * StarlinkSweeper.js  v2.0.0
+ * StarlinkSweeper.js  v2.0.1
  * Copyright (c) 2026 Jacques Pouyaud.
  * SPDX-License-Identifier: GPL-3.0-or-later
  * Free software under the GNU General Public License, version 3 or (at your
@@ -15,6 +15,9 @@
  * under the direction of Jacques Pouyaud.
  * https://github.com/jps-34/StarlinkSweeper
  *
+ * v2.0.1: on a field that may hold the geostationary belt, more geostationary
+ *   trails are masked, and along their whole length (more sensitive search along
+ *   the belt, trails followed past their detected ends).
  * v2.0.0: project SG1: the masking in WBPP also finds the trails of geostationary
  *   and geosynchronous satellites, with the method of ClarkeMask, whatever the
  *   field; a tick box switches that search off.
@@ -107,7 +110,7 @@
 CoreApplication.ensureMinimumVersion( 1, 9, 6 );
 
 var TITLE = "StarlinkSweeper";
-var VERSION = "2.0.0";
+var VERSION = "2.0.1";
 // #__FILE__ can lose the letters outside ASCII of the path of the script (an accented folder name comes back
 // with a replacement character for each of them). The folder is then found again on disk: each part of the
 // path that does not exist is matched against the folders of its parent, the lost letters standing for any

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.1 (2026-12-08)
+
+More geostationary trails are masked, and masked along their whole length. I owe this version to
+Tromat, of the Webastro forum, who sent me frames of a field on the edge of the geostationary belt,
+where some faint trails were not masked.
+
+* On the geostationary belt, the second search is more sensitive: the direction is known and
+  geostationary satellites are faint, so it now goes about twice as deep.
+* A geostationary trail kept is followed past the ends found first, while it still shows.
+* A line that shows on a part of its length only is no longer left out as a whole: it is cut into
+  the pieces that show, each piece is compared alone with the other frames, and the gap between two
+  pieces kept is masked.
+* On the belt, the scan now works as everywhere else: a line it finds at the same place on the other
+  frames is not masked by it. The second search, which does not depend on the scan, takes care of
+  the geostationary trails.
+* The second search takes longer than before, since it is made at two thresholds.
+
 ## 2.0.0, project SG1 (2026-12-06)
 
 **A major version.** I am very happy to release it: sooner than planned, StarlinkSweeper and

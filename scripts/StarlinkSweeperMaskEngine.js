@@ -23,12 +23,12 @@
  *      and its ends; only the trails close to a candidate line are kept;
  *   5. rasterize() at full resolution, 0 under the mask in every channel, the
  *      masked copy saved in its own folder, a mask file and a coverage map written.
- * Between steps 4 and 5, per group: where the field may hold the geostationary
- * belt, each frame is searched again along the direction of the belt
- * (StarlinkSweeperMaskCore.detectAll(), as in ClarkeMask), for the trails that
- * begin or end inside the frame; then the lines kept are compared with the
- * other frames of the group (crossCheck): those of the scan outside the belt,
- * those of the search along the belt on it.
+ * Between steps 4 and 5, per group: the lines of the scan are compared with
+ * the other frames of the group (crossCheck); then, where the field may hold
+ * the geostationary belt, each frame is searched again along the direction of
+ * the belt (StarlinkSweeperMaskCore.detectAll(), as in ClarkeMask), for the
+ * trails that begin or end inside the frame and the faint ones, and the lines
+ * of that search are compared in turn.
  * With PixInsight 1.9.5 and later, steps 1 to 4 run on Thread objects (each
  * with a runtime of its own, rebuilt from the sources of both cores); the
  * frames are masked and saved in order in the main thread.
@@ -43,7 +43,7 @@ var StarlinkSweeperMaskEngine = ( function()
 {
    "use strict";
 
-   var VERSION = "2.0.0";
+   var VERSION = "2.0.1";
    var NO_SWAP_FILE = 0xFFFFFFFF;    // UndoFlag_NoSwapFile
    var MASK_HINTS = "compression-codec zlib+sh";
 
@@ -70,6 +70,19 @@ var StarlinkSweeperMaskEngine = ( function()
                             // are compared with the other frames of the group like any other
       geoMaxAngle: 6,       // deg: that search covers this far on either side of the direction of the belt,
                             // where the inclined geosynchronous objects cross it
+      geoCoreK: 5,          // core threshold of that search (coreK of the mask core, in units of the noise of
+                            // the excess), lower than the default of the detector: the direction is known,
+                            // geostationary satellites are faint and every line of the search is compared
+                            // with the other frames. The search is made at the default threshold first, then
+                            // at this one for the lines not found yet: at a lower threshold, a trail can be
+                            // joined to a pale stretch and then show on a part of its length only (geoShare)
+      geoSplit: true,       // a line of that search that shows on a part of its length only (geoShare) is cut
+                            // into the pieces that show (runs of at least crossSections sections at crossK
+                            // errors or more); each piece is compared alone with the other frames, and the
+                            // gap between two pieces kept is masked, as between the pieces of a trail of
+                            // the scan
+      geoExtend: true,      // a trail of that search kept after the comparison is followed past the ends found
+                            // by the detector, as the trails of the scan (extendK, extendGap)
       geoDetect: null,      // other options of that search (detectAll of the mask core; its defaults when null)
       geoTheta: null,       // direction of the belt given by the caller (normal angle, deg); null: from the
                             // astrometric solution of the group, checked against the trails found on its
@@ -93,10 +106,13 @@ var StarlinkSweeperMaskEngine = ( function()
                             // frames (lower quartile) is at least this share of its height on its frame
                             // (heights divided by each frame's brightness scale); another satellite crossing
                             // the same place on a few frames does not make it sky
-      crossBelt: true,      // lines of a frame whose field may hold the geostationary belt (declination of the
-                            // field from the header) are not compared: geostationary satellites follow one
-                            // another along the belt, so another one can lie where a trail was. Also when the
-                            // declination or the image scale is missing from the header
+      crossBelt: false,     // true: the lines found by the scan on a frame whose field may hold the
+                            // geostationary belt (declination of the field from the header) are masked
+                            // without comparison. false: the scan is the same everywhere, a line found at
+                            // the same place on the other frames is not masked by it; near the belt, the
+                            // search along its direction then judges the geostationary trails. In both
+                            // cases, the lines of a frame without declination or image scale in the header
+                            // are masked without comparison
       crossFrames: 24,      // frames read for the check, spread over the group
       crossMinFrames: 5,    // smallest group checked (the check is skipped on fewer frames, the log says so)
       crossK: 4,            // errors of the profile: a line lower than this on its frame does not show as a
@@ -543,7 +559,7 @@ var StarlinkSweeperMaskEngine = ( function()
       return { height: peak, err: 1.2533 * 1.4826 * median( res, nr ) / Math.sqrt( n ) };
    }
 
-   function lineSections( img, w, h, line, len )
+   function lineSections( img, w, h, line, len, where )
    {
       // How a line (lineProbe) stands out on its own frame, section by section:
       // each segment is cut into sections of len detection-image px; in each
@@ -554,7 +570,8 @@ var StarlinkSweeperMaskEngine = ( function()
       // the section of the pixel minus its local background; its error comes
       // from the spread of the background pixels around their local
       // background. Returns the height/error ratio of every section with
-      // enough data.
+      // enough data; where (optional array) receives the extent of each of
+      // them along the line ({u0, u1}).
       var cx = w / 2 - 0.5, cy = h / 2 - 0.5, far0 = line.hw + 6, far1 = line.hw + 16, nFar = 2 * ( far1 - far0 + 1 );
       var at = function( xi, yi )
       {
@@ -616,7 +633,10 @@ var StarlinkSweeperMaskEngine = ( function()
             }
             var err = 1.2533 * 1.4826 * median( res, nr ) / Math.sqrt( nu );
             if ( err > 0 )
+            {
                out.push( peak / err );
+               if ( where ) where.push( { u0: ua, u1: ub } );
+            }
          }
       }
       return out;
@@ -659,6 +679,17 @@ var StarlinkSweeperMaskEngine = ( function()
       var o = { maxAngle: opt.geoMaxAngle };
       if ( opt.geoDetect ) for ( var k in opt.geoDetect ) o[k] = opt.geoDetect[k];
       return o;
+   }
+
+   function geoLevels( opt )
+   {
+      // Core thresholds of the search of every frame along the belt, highest
+      // first: the threshold of the detector (or the one set by the caller in
+      // geoDetect, then alone), and geoCoreK when it is lower.
+      var first = StarlinkSweeperMaskCore.DEFAULTS.coreK;
+      if ( opt.geoDetect && opt.geoDetect.coreK !== undefined )
+         return [ opt.geoDetect.coreK ];
+      return opt.geoCoreK > 0 && opt.geoCoreK < first ? [ first, opt.geoCoreK ] : [ first ];
    }
 
    function probeFrame( d )
@@ -924,7 +955,7 @@ var StarlinkSweeperMaskEngine = ( function()
                   "var StarlinkSweeperMaskCore = ( " + StarlinkSweeperMaskCoreFactory.toString() + " )();" ];
       var helpers = [ channelMean, frameOptics, frameRotation, beltZone, readFrame, trailChains, reachesEdge, lengthRule, wholeTrail,
                       bridgeGaps, frameScale,
-                      lineProbe, lineHeightLocal, lineSections, extendTrail, detectFrame ];
+                      lineProbe, lineHeightLocal, lineSections, thinTrail, evenTrail, extendTrail, alreadyFound, detectFrame ];
       for ( var i = 0; i < helpers.length; ++i )
          src.push( helpers[i].toString() );
       src.push( "( " + body.toString() + " )" );
@@ -1175,6 +1206,7 @@ var StarlinkSweeperMaskEngine = ( function()
                   extended: res.extended, bridged: res.bridged, bridgedLength: res.bridgedLength,
                   crossDropped: res.crossDropped || 0, crossRatios: res.crossRatios || [], crossFaint: res.crossFaint || 0,
                   geoAdded: res.geoAdded || 0, geoPartial: res.geoPartial || 0,
+                  geoExtended: res.geoExtended || 0, geoExtendedLength: res.geoExtendedLength || 0,
                   geoLines: ( res.probes || [] ).filter( function( p ) { return p.geoPass; } ).map( function( p )
                   {
                      var g = p.segments[0], c = Math.cos( g.theta * Math.PI / 180 ), sn = Math.sin( g.theta * Math.PI / 180 );
@@ -1290,7 +1322,8 @@ var StarlinkSweeperMaskEngine = ( function()
       // Body of a thread (or called in the main thread): the trails of the
       // frame d.path along the direction d.theta and near it, with their
       // probes for the cross check. d: {path, theta, sky, detect, binning,
-      // geoSpeed, crossSection, thread}.
+      // geoSpeed, crossSection, levels, split, crossK, crossSections, geoShare, extend,
+      // extendK, extendGap, thread}.
       var t0 = Date.now(), fr = readFrame( d.path ), MC = StarlinkSweeperMaskCore;
       var det = MC.binMean2( fr.data, fr.width, fr.height ), dopt = {};
       fr.data = null;
@@ -1309,18 +1342,124 @@ var StarlinkSweeperMaskEngine = ( function()
          };
       // one line per trail: collinear trails are not joined here, since the search also finds the
       // spikes of bright stars, and a trail in line with one must not be judged with it
-      var r = MC.detectAll( det.data, det.w, det.h, d.theta, dopt ), probes = [];
-      for ( var key = 0; key < r.trails.length; ++key )
+      // at each core threshold in turn (d.levels, highest first): a line lying on one found at a
+      // higher threshold is not added again
+      var levels = d.levels && d.levels.length > 0 ? d.levels : [ dopt.coreK ], r = { trails: [], rejected: [] }, probes = [];
+      for ( var lv = 0; lv < levels.length; ++lv )
+      {
+         if ( levels[lv] !== undefined ) dopt.coreK = levels[lv];
+         var rl = MC.detectAll( det.data, det.w, det.h, d.theta, dopt ), first = r.trails.slice( 0 );
+         for ( var ti = 0; ti < rl.trails.length; ++ti )
+            if ( lv == 0 || !alreadyFound( rl.trails[ti], first ) )
+               r.trails.push( rl.trails[ti] );
+         if ( lv == 0 ) r.rejected = rl.rejected;
+      }
+      var probeOf = function( key, where )
       {
          var pr = lineProbe( r.trails, [ key ] ), hl = lineHeightLocal( det.data, det.w, det.h, pr );
          pr.trails = [ key ];
          pr.geoPass = true;
          pr.height = hl ? hl.height : NaN;
          pr.err = hl ? hl.err : NaN;
-         pr.sections = lineSections( det.data, det.w, det.h, pr, d.crossSection );
-         probes.push( pr );
+         pr.sections = lineSections( det.data, det.w, det.h, pr, d.crossSection, where );
+         return pr;
+      };
+      var clip = function( t, ua, ub )
+      {
+         // the part of trail t between ua and ub along it, as a trail of its own
+         var c = {}, a = t.theta * Math.PI / 180, cs = Math.cos( a ), sn = Math.sin( a );
+         for ( var kc in t ) c[kc] = t[kc];
+         c.versions = undefined;
+         c.cutAway = false;                     // a piece of a line cut is a line of its own
+         c.pieces = [];
+         for ( var pi = 0; pi < t.pieces.length; ++pi )
+         {
+            var pc = t.pieces[pi], p0 = Math.max( pc.u0, ua ), p1 = Math.min( pc.u1, ub );
+            if ( p1 >= p0 ) c.pieces.push( { u0: p0, u1: p1, dLo: pc.dLo, dHi: pc.dHi } );
+         }
+         if ( c.pieces.length == 0 )
+            return null;
+         c.uStart = c.pieces[0].u0;
+         c.uEnd = c.pieces[c.pieces.length - 1].u1;
+         c.length = c.uEnd - c.uStart + 1;
+         var sl = t.slope || 0, uMid = 0.5 * ( c.uStart + c.uEnd ), dMid = ( t.centre || 0 ) + sl * ( uMid - ( t.uCentre || 0 ) );
+         var dx = sl * cs - sn, dy = sl * sn + cs, nn = Math.sqrt( dx * dx + dy * dy );
+         c.geometry = { x: dMid * cs - uMid * sn, y: dMid * sn + uMid * cs, ux: dx / nn, uy: dy / nn,
+                        half: 0.5 * ( c.uEnd - c.uStart ) * nn, angle: t.geometry.angle };
+         return c;
+      };
+      var judge = { crossK: d.crossK, crossSections: d.crossSections, geoShare: d.geoShare }, split = 0, splitPieces = 0;
+      for ( var key = 0, nLines = r.trails.length; key < nLines; ++key )
+      {
+         var where = [], pr = probeOf( key, where ), sc = pr.sections, cut = [];
+         // a line that stands out as a whole and shows on a part of its length only: the runs of
+         // sections that show, each a line of its own
+         if ( d.split && pr.height >= d.crossK * pr.err && thinTrail( pr, judge ) && !evenTrail( pr, judge ) )
+            for ( var i0 = 0; i0 < sc.length; )
+            {
+               if ( !( sc[i0] >= d.crossK ) ) { ++i0; continue; }
+               var i1 = i0;
+               while ( i1 + 1 < sc.length && sc[i1 + 1] >= d.crossK && where[i1 + 1].u0 <= where[i1].u1 + 1 ) ++i1;
+               if ( i1 - i0 + 1 >= d.crossSections )
+                  cut.push( { u0: where[i0].u0, u1: where[i1].u1 } );
+               i0 = i1 + 1;
+            }
+         if ( cut.length == 0 )
+         {
+            probes.push( pr );
+            continue;
+         }
+         // the pieces replace the line: the line itself is no longer judged (index key stays in
+         // r.trails, without a probe, and is removed below)
+         r.trails[key].cutAway = true;
+         ++split;
+         for ( var ci = 0; ci < cut.length; ++ci )
+         {
+            var piece = clip( r.trails[key], cut[ci].u0, cut[ci].u1 );
+            if ( !piece )
+               continue;
+            piece.splitOf = key;
+            piece.splitIndex = ci;
+            if ( ci + 1 < cut.length && cut[ci + 1].u0 > cut[ci].u1 + 1 )
+            {
+               var gap = clip( r.trails[key], cut[ci].u1 + 1, cut[ci + 1].u0 - 1 );
+               if ( gap )
+                  piece.gapAfter = { theta: gap.theta, centre: gap.centre, slope: gap.slope, uCentre: gap.uCentre,
+                                     bridge: gap.length, pieces: gap.pieces };
+            }
+            r.trails.push( piece );
+            probes.push( probeOf( r.trails.length - 1 ) );
+            ++splitPieces;
+         }
+      }
+      if ( split > 0 )
+      {
+         // the lines cut are removed, and the probes follow their trails
+         var kept = [], map = {};
+         for ( var kt = 0; kt < r.trails.length; ++kt )
+            if ( !r.trails[kt].cutAway ) { map[kt] = kept.length; kept.push( r.trails[kt] ); }
+         for ( var kp = 0; kp < probes.length; ++kp ) probes[kp].trails = [ map[probes[kp].trails[0]] ];
+         r.trails = kept;
+      }
+      // each trail followed past its ends, on a copy: the line is judged as the detector found it
+      // (cross check), and the longer trail replaces it only once it is kept as a satellite trail
+      if ( d.extend )
+      {
+         var seg = ( dopt.segment > 0 ) ? dopt.segment : MC.DEFAULTS.segment;
+         for ( var e = 0; e < r.trails.length; ++e )
+         {
+            var t = r.trails[e], c = {};
+            for ( var kc in t ) c[kc] = t[kc];
+            c.pieces = [];
+            for ( var pi = 0; pi < t.pieces.length; ++pi )
+               c.pieces.push( { u0: t.pieces[pi].u0, u1: t.pieces[pi].u1, dLo: t.pieces[pi].dLo, dHi: t.pieces[pi].dHi } );
+            var more = extendTrail( c, det.data, det.w, det.h, seg, d.extendGap, d.extendK );
+            if ( more > 0 )
+               t.grown = { pieces: c.pieces, uStart: c.uStart, uEnd: c.uEnd, length: c.length, geometry: c.geometry, added: more };
+         }
       }
       return { trails: r.trails, reported: r.rejected.length, probes: probes, scale: frameScale( det.data ),
+               split: split, splitPieces: splitPieces,
                width: fr.width, height: fr.height, seconds: ( Date.now() - t0 ) / 1000 };
    }
 
@@ -1363,8 +1502,14 @@ var StarlinkSweeperMaskEngine = ( function()
       var all = [];
       for ( var i = 0; i < frames.length; ++i )
       {
-         var tr = found[frames[i]].result.trails;
-         for ( var t = 0; t < tr.length; ++t ) all.push( { angle: ( ( tr[t].geometry.angle % 180 ) + 180 ) % 180, frame: frames[i] } );
+         // the trails as the scan found them, before its lines were compared with the other frames
+         var res = found[frames[i]].result, tr = res.scanAngles;
+         if ( !tr )
+         {
+            tr = [];
+            for ( var t0 = 0; t0 < res.trails.length; ++t0 ) tr.push( res.trails[t0].geometry.angle );
+         }
+         for ( var t = 0; t < tr.length; ++t ) all.push( { angle: ( ( tr[t] % 180 ) + 180 ) % 180, frame: frames[i] } );
       }
       var best = null;
       for ( var a = 0; a < all.length; ++a )
@@ -1555,7 +1700,7 @@ var StarlinkSweeperMaskEngine = ( function()
    function geoPass( paths, found, opt, nth )
    {
       // Second search, along the geostationary belt, on the frames whose
-      // field may hold it. The trails it adds (those the scan did not find)
+      // field may hold it. The trails it adds (those the scan does not mask)
       // join found[f].result.trails, with their probes (geoPass) for the
       // cross check. Returns {theta, frames, added} or null when not made.
       var frames = [], unknown = [];
@@ -1613,10 +1758,13 @@ var StarlinkSweeperMaskEngine = ( function()
       opt.log( "geostationary belt: " + frames.length + " frame(s) searched again along " + along +
                " deg, direction from " + dir.from );
       var gpaths = [], data = { theta: dir.theta, sky: dir.sky ? { dec: dir.sky.dec, scale: dir.sky.scale } : null,
-                               detect: geoOptions( opt ), binning: opt.binning, geoSpeed: opt.geoSpeed,
-                               crossSection: opt.crossSection };
+                               detect: geoOptions( opt ), levels: geoLevels( opt ), binning: opt.binning, geoSpeed: opt.geoSpeed,
+                               crossSection: opt.crossSection, extend: opt.geoExtend, extendK: opt.extendK,
+                               extendGap: opt.extendGap, split: opt.geoSplit, crossK: opt.crossK,
+                               crossSections: opt.crossSections, geoShare: opt.geoShare };
       for ( var i = 0; i < frames.length; ++i ) gpaths.push( paths[frames[i]] );
       var n = Math.min( nth, gpaths.length ), pool = null, added = 0, hit = {}, hits = 0, T0 = Date.now();
+      var cutLines = 0, cutPieces = 0;
       for ( var d = 0; d < thetas.length; ++d )
       try
       {
@@ -1663,7 +1811,8 @@ var StarlinkSweeperMaskEngine = ( function()
             res.probes = res.probes || [];
             for ( var p = 0; p < g.probes.length; ++p )
             {
-               // a line already found by the scan is not added again
+               // a line that the scan found and masks is not added again; one that the scan found too
+               // and left unmasked (at the same place on the other frames) is judged here on its own
                var pr = g.probes[p], fresh = false;
                for ( var t = 0; t < pr.trails.length && !fresh; ++t )
                {
@@ -1679,6 +1828,8 @@ var StarlinkSweeperMaskEngine = ( function()
                   {
                      map[gi] = res.trails.length;
                      g.trails[gi].geoPass = true;
+                     if ( g.trails[gi].splitOf !== undefined )
+                        g.trails[gi].splitOf = d + ":" + g.trails[gi].splitOf;   // one line of one search
                      res.trails.push( g.trails[gi] );
                      ++count;
                   }
@@ -1691,6 +1842,8 @@ var StarlinkSweeperMaskEngine = ( function()
             res.geoAdded = ( d > 0 ? res.geoAdded || 0 : 0 ) + count;
             fd.seconds += g.seconds;
             added += count;
+            cutLines += g.split || 0;
+            cutPieces += g.splitPieces || 0;
             if ( count > 0 && !hit[j] ) { hit[j] = true; ++hits; }
          }
       }
@@ -1700,6 +1853,9 @@ var StarlinkSweeperMaskEngine = ( function()
       }
       opt.log( "geostationary belt: " + added + " line(s) found on " + hits + " frame(s), to be compared with the other " +
                "frames (" + ( ( Date.now() - T0 ) / 1000 ).toFixed( 1 ) + " s)" );
+      if ( cutLines > 0 )
+         opt.log( "geostationary belt: " + cutLines + " line(s) showing on a part of their length only cut into " +
+                  cutPieces + " piece(s) that show, each compared alone" );
       return { theta: dir.theta, thetas: thetas, header: !!dir.header, frames: frames.length, added: added };
    }
 
@@ -1711,7 +1867,7 @@ var StarlinkSweeperMaskEngine = ( function()
       // with data along it, check not made) is not masked: most of what the
       // search finds is not a satellite trail, and the log says how many
       // were left out unchecked.
-      var unchecked = 0, kept = 0, partial = 0, where = [];
+      var unchecked = 0, kept = 0, partial = 0, where = [], bridges = 0;
       for ( var f = 0; f < found.length; ++f )
       {
          if ( !found[f] )
@@ -1725,6 +1881,27 @@ var StarlinkSweeperMaskEngine = ( function()
          {
             partial += res.geoPartial;
             where.push( f + 1 );
+         }
+         // two pieces of one line both kept: the gap between them is masked, as between the pieces
+         // of a trail of the scan (a bridge drawn with the first of the two)
+         for ( var ta = 0; ta < res.trails.length; ++ta )
+         {
+            var pa = res.trails[ta];
+            if ( !( pa.geoPass && pa.geoKept && pa.gapAfter ) )
+               continue;
+            for ( var tb = 0; tb < res.trails.length; ++tb )
+            {
+               var pb = res.trails[tb];
+               if ( pb.geoPass && pb.geoKept && pb.splitOf === pa.splitOf && pb.splitIndex == pa.splitIndex + 1 )
+               {
+                  pa.versions = ( pa.versions || [] ).concat( [ pa.gapAfter ] );
+                  res.bridged = ( res.bridged || 0 ) + 1;
+                  res.bridgedLength = ( res.bridgedLength || 0 ) + pa.gapAfter.bridge * opt.binning;
+                  bridges += 1;
+                  break;
+               }
+            }
+            pa.gapAfter = null;
          }
          for ( var t = 0; t < res.trails.length; ++t )
             if ( !res.trails[t].geoPass || res.trails[t].geoKept )
@@ -1744,6 +1921,8 @@ var StarlinkSweeperMaskEngine = ( function()
          opt.log( "** " + partial + " line(s) found along the geostationary belt stand out on their frame and are absent " +
                   "from the other frames, but show over less than three quarters of their length: not masked, unsure " +
                   "(frame" + ( where.length > 1 ? "s " : " " ) + where.join( ", " ) + " of the list below)" );
+      if ( bridges > 0 )
+         opt.log( "geostationary belt: " + bridges + " gap(s) masked between two pieces of one line both kept" );
       return kept;
    }
 
@@ -1766,7 +1945,7 @@ var StarlinkSweeperMaskEngine = ( function()
       return { result: res, width: fr.width, height: fr.height, seconds: ( Date.now() - t0 ) / 1000 };
    }
 
-   function crossCheck( paths, found, opt, nth )
+   function crossCheck( paths, found, opt, nth, belt )
    {
       // Cross check of the lines kept on the frames of a registered group.
       // Each line (chain of trails, detectFrame probes) is measured again
@@ -1776,18 +1955,25 @@ var StarlinkSweeperMaskEngine = ( function()
       // frames. A line found there too is part of the sky, and a line that
       // does not show as a thin trail on its own frame (crossK) is not a
       // satellite trail either: their trails are removed from found[f].result.
-      // A line that cannot be measured is kept. Returns {lines, dropped,
-      // faint, frames} or null when the check is skipped (the log says why).
+      // A line that cannot be measured is kept. Made in two calls: the lines
+      // of the scan first (belt false), then, once the search along the belt
+      // has added its own, those lines alone (belt true). Returns {lines,
+      // dropped, faint, frames} or null when the check is skipped (the log
+      // says why).
       var T0 = Date.now(), frames = [], lines = [], faint = [], inBelt = 0, unknown = 0, geo = 0;
       for ( var f = 0; f < found.length; ++f )
          if ( found[f] ) frames.push( f );
       for ( var i = 0; i < frames.length; ++i )
       {
          var res = found[frames[i]].result, probes = res.probes || [];
-         var nearBelt = opt.crossBelt && res.belt != "out", uncompared = 0;
+         // without declination or image scale in the header, nothing tells where the field lies, and
+         // the search along the belt may not be made for the frame: its lines are masked as found
+         var nearBelt = res.belt != "out" && ( opt.crossBelt || res.belt != "in" ), uncompared = 0;
          for ( var k = 0; k < probes.length; ++k )
          {
             var pk = probes[k];
+            if ( !!pk.geoPass != !!belt )
+               continue;                                // judged in the other call
             if ( pk.geoPass )
             {
                // found by the search along the belt: as outside the belt, it must show as a thin trail
@@ -1942,7 +2128,20 @@ var StarlinkSweeperMaskEngine = ( function()
             // shows on a part only is, as a rule, laid at a slight angle across a trail or runs on from
             // its end: not masked, and reported as unsure (geoVerified)
             if ( evenTrail( pl, opt ) )
-               for ( var tk = 0; tk < pl.trails.length; ++tk ) fr.trails[pl.trails[tk]].geoKept = true;
+               for ( var tk = 0; tk < pl.trails.length; ++tk )
+               {
+                  var kt = fr.trails[pl.trails[tk]];
+                  kt.geoKept = true;
+                  if ( kt.grown )
+                  {
+                     // kept as a satellite trail: masked as far as it was followed past its ends
+                     kt.pieces = kt.grown.pieces; kt.uStart = kt.grown.uStart; kt.uEnd = kt.grown.uEnd;
+                     kt.length = kt.grown.length; kt.geometry = kt.grown.geometry;
+                     fr.geoExtended = ( fr.geoExtended || 0 ) + 1;
+                     fr.geoExtendedLength = ( fr.geoExtendedLength || 0 ) + kt.grown.added * opt.binning;
+                     kt.grown = null;
+                  }
+               }
             else
             {
                pl.state = "partial";
@@ -1975,12 +2174,12 @@ var StarlinkSweeperMaskEngine = ( function()
       var read = 0;
       for ( var j5 = 0; j5 < measured.length; ++j5 ) if ( measured[j5] ) ++read;
       if ( lines.length > 0 )
-         opt.log( lines.length + " line(s) compared with the other frames of the group (" + read + " frames read): " +
+         opt.log( ( belt ? "geostationary belt: " : "" ) + lines.length + " line(s) compared with the other frames of the group (" + read + " frames read): " +
                   ( dropped > 0 ? dropped + " found at the same place on the other frames (part of the sky), not masked" :
                                   "none found at the same place on the other frames" ) +
                   " (" + ( ( Date.now() - T0 ) / 1000 ).toFixed( 1 ) + " s)" );
       if ( faint.length > 0 )
-         opt.log( faint.length + " line(s) not showing as a thin trail on their frame, not masked" );
+         opt.log( ( belt ? "geostationary belt: " : "" ) + faint.length + " line(s) not showing as a thin trail on their frame, not masked" );
       return { lines: lines.length, dropped: dropped, faint: faint.length, frames: read };
    }
 
@@ -2063,19 +2262,44 @@ var StarlinkSweeperMaskEngine = ( function()
       {
          if ( pool ) pool.stop();   // every thread joined, also on a stop or an error
       }
-      // 1b. near the geostationary belt, a second search along its direction
+      // 2. the lines of the scan, compared with the other frames; their angles are kept first, for
+      // the direction of the belt (trailDirection), which does not depend on that comparison
+      for ( var fs = 0; fs < found.length; ++fs )
+         if ( found[fs] )
+         {
+            var rs0 = found[fs].result;
+            rs0.scanAngles = [];
+            for ( var ts = 0; ts < rs0.trails.length; ++ts ) rs0.scanAngles.push( rs0.trails[ts].geometry.angle );
+         }
+      if ( opt.crossCheck && !stopped )
+         crossCheck( paths, found, opt, nth, false );
+      // 3. near the geostationary belt, a second search along its direction, independent of the
+      // scan: it adds the lines that the scan does not mask, compared in turn with the other frames
       var belt = null;
       if ( opt.geoPass && opt.crossCheck && !stopped )
+      {
          belt = geoPass( paths, found, opt, nth );
-      // 2. the lines kept, compared with the other frames
-      if ( opt.crossCheck && !stopped )
-         crossCheck( paths, found, opt, nth );
+         if ( belt && belt.added > 0 )
+            crossCheck( paths, found, opt, nth, true );
+      }
       if ( opt.geoPass )
       {
          var verified = geoVerified( found, opt );   // in every case: nothing from the search stays unchecked
          if ( belt )
+         {
             opt.log( "geostationary belt: " + verified + " of the " + belt.added + " line(s) found by the search kept " +
                      "(thin trails on their frame, absent from the other frames)" );
+            var grown = 0, grownLength = 0;
+            for ( var fg = 0; fg < found.length; ++fg )
+               if ( found[fg] && found[fg].result.geoExtended > 0 )
+               {
+                  grown += found[fg].result.geoExtended;
+                  grownLength += found[fg].result.geoExtendedLength;
+               }
+            if ( grown > 0 )
+               opt.log( "geostationary belt: " + grown + " of them followed past the ends found by the detector (" +
+                        Math.round( grownLength ) + " px more along the trails)" );
+         }
          if ( belt && belt.header )
          {
             // direction from the header only: the trails kept along each tell whether the frames confirm it

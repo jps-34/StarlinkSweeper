@@ -291,7 +291,7 @@ comes near it.
 5. Each line kept is compared with the other frames of the group: a satellite crosses a place of the
    sky once, so a line found at the same place on the other frames is part of the sky and is not
    masked. This needs at least 5 frames in the group.
-6. On the geostationary belt the rules change: see below.
+6. On the geostationary belt, a second search is added: see below.
 
 The figures (thresholds, margins, numbers of frames) are in [MAINTENANCE.md](MAINTENANCE.md).
 
@@ -308,25 +308,34 @@ Satellites often come in a row, in two ways that call for two different strategi
   and they drift along it at the same speed, the sidereal rate: on each frame, a trail as long as that
   motion during the exposure, and on the next frame the next stretch of the same line. Some share one
   orbital slot, a fraction of a degree apart, and follow one another along the belt: on the next frame,
-  the second one lies exactly where the first one was. A comparison with the other frames would then
-  find "something at the same place" and take a real trail for sky.
+  the second one lies exactly where the first one was. A comparison with the other frames then finds
+  "something at the same place" on a few frames: it must not take a real trail for sky.
 
 So the strategy depends on where the field lies, which the declination of the frame and the latitude
 of the site tell:
 
 * **Away from the belt**, the lines kept are compared with the other frames.
-* **On the belt**, or when the header does not tell, every line found by the scan is masked without
-  comparison. Then each frame is searched a second time along the direction of the belt, and a few
-  degrees on either side for the inclined geosynchronous satellites, with the detector of ClarkeMask:
-  this finds the trails that begin or end inside the frame, which the scan can miss. This second
-  search also picks up lines that are not trails, the diffraction spikes of bright stars for
-  instance, so a line it finds is kept only when it shows as a thin trail over most of its length on
-  its own frame and is absent from the other frames.
+* **On the belt**, the scan works as everywhere else: a line it finds at the same place on the other
+  frames is not masked by it. Then each frame is searched a second time along the direction of the
+  belt, and a few degrees on either side for the inclined geosynchronous satellites, with the detector
+  of ClarkeMask. This second search does not depend on the scan, and it is more sensitive: the
+  direction is known, and geostationary satellites are faint. It finds the trails that begin or end
+  inside the frame, which the scan can miss, and the faint ones. It also picks up lines that are not
+  trails, the diffraction spikes of bright stars for instance, so a line it finds is kept only when
+  it shows as a thin trail on its own frame and is absent from the other frames. What belongs to the
+  sky is there on nearly every frame, another satellite of the belt on a few frames at most: a line is
+  taken for sky only when most of the other frames show it.
+* **A whole trail.** A line of the second search that shows on a part of its length only is cut into
+  the pieces that show; each piece is compared alone with the other frames, and the gap between two
+  pieces kept is masked. A trail kept is then followed past the ends found first, while it still
+  shows.
 * **The direction of the belt** comes from the astrometric solution of the group when a frame has
   one, otherwise from the trails found by the scan, otherwise from the rotation angle of the camera
   in the header. The header does not tell whether the image is mirrored: both possible directions are
   then searched.
-* **When the tool is not sure** (a line that shows on a part of its length only, a direction that no
+* **When the header does not tell where the field lies** (no declination or no image scale), the
+  lines found by the scan are masked without comparison, and the log asks for the missing keywords.
+* **When the tool is not sure** (a line of which no piece shows clearly enough, a direction that no
   trail confirms, a line that could not be compared), it does not mask, and the log marks it with
   `**`.
 
@@ -336,7 +345,8 @@ made.
 ### Limits
 
 * Very faint trails are not detected: below about 1 σ per pixel in the sub for a thin trail, and more
-  in a field crowded with bright structures. In a master of N frames such a trail is N times fainter
+  in a field crowded with bright structures. The second search along the geostationary belt goes
+  about twice as deep. In a master of N frames such a trail is N times fainter
   still.
 * Long, bright and very straight nebula filaments can come near the listing level. That is what the
   preview is for.

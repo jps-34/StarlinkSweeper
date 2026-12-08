@@ -220,25 +220,35 @@ nothing is there on the other frames. A line found at the same place on the othe
 sky and is not masked, nor a line that does not show as a thin trail on its own frame (at least two
 sections of it standing out). Each line is measured against the background right beside it, position
 by position along it, so that a bright area along the way neither hides a trail nor makes one. This check
-needs at least 5 frames in the group; with fewer, the log says that it was skipped. For the lines found
-by the scan, it is not made near the geostationary belt: geostationary satellites follow one another
-along it, so another one can lie where a trail was on the other frames. These lines, on a frame whose field may hold the belt (from the
-declination in its header, `DEC` or `OBJCTDEC`, the image scale and the latitude of the site, `SITELAT`,
-or every latitude without it), are all masked, as is, anywhere, a whole geostationary trail. Without the
-declination or the image scale in the header, they are not compared either, and the log says so.
+needs at least 5 frames in the group; with fewer, the log says that it was skipped. It is made for the
+lines of the scan everywhere, also near the geostationary belt (option `crossBelt`, false since 2.0.1;
+true brings back the former rule, where the lines found by the scan on a frame whose field may hold
+the belt were all masked without comparison). Without the declination or the image scale in the
+header, nothing tells where the field lies: the lines found by the scan on such a frame are masked
+without comparison, as before, and the log says so. Only a whole geostationary trail (both ends inside the
+frame, as long as the sidereal motion during the exposure) is never compared, anywhere, nor joined to
+another one when the gaps of a trail are filled.
 
-So the strategy depends on where the field lies. Outside the belt, the lines kept are compared with
-the other frames. On the belt (the field may hold it, from the declination of the frame and the latitude
-of the site), or when the header does not tell, every line found by the scan is masked without comparison, and a
-whole geostationary trail (both ends inside the frame, as long as the sidereal motion during the
-exposure) is never unmasked, nor joined to another one when the gaps of a trail are filled.
+So the scan is the same everywhere: a line it finds at the same place on the other frames is not
+masked by it. Geostationary satellites follow one another along the belt, so another one can lie where
+a trail was on a few other frames; a line is taken for sky only when three quarters of the other
+frames show it. Whether the field may hold the belt (from the declination in the header, `DEC` or
+`OBJCTDEC`, the image scale and the latitude of the site, `SITELAT`, or every latitude without it)
+decides one thing: the second search below.
 
-On the belt, a second search follows the scan. A geostationary trail often begins or ends inside the
-frame, and the scan, made for lines that cross the frame, can miss it. So each frame whose field may
-hold the belt is searched again along the direction of the belt, with the detector of ClarkeMask. The
+On the belt, a second search follows the scan and the comparison of its lines. It does not depend on
+the scan: it adds every line that the scan does not mask, also one that the scan found and left
+unmasked. A geostationary trail often begins or ends inside the frame, and the scan, made for lines
+that cross the frame, can miss it. So each frame whose field may hold the belt is searched again along
+the direction of the belt, with the detector of ClarkeMask, at the threshold of the detector first
+(`coreK` 10), then at a lower one (`geoCoreK`, 5) for the lines not found yet: the direction is known,
+geostationary satellites are faint, and every line is compared with the other frames. Both thresholds
+are needed: at the lower one alone, a trail found at the first can be joined to a pale stretch and
+then show on a part of its length only. The
 direction comes from the astrometric solution of the group when a frame has one (the registration
 reference first; a mirrored solution is detected and corrected), otherwise from the trails that the
-scan found along one direction on at least 3 frames of the group, otherwise from the rotation angle of
+scan found along one direction on at least 3 frames of the group (as the scan found them, before its
+lines are compared), otherwise from the rotation angle of
 the camera written in the header (`OBJCTROT`, `ROTATANG`; that of the registration reference). The header
 does not tell whether the image is mirrored, so the search is then made along both possible directions,
 and the log says how many lines were kept along each, with `**` when no trail confirms the angle. The
@@ -247,13 +257,21 @@ of that direction, since the inclined geosynchronous satellites cross the belt a
 for a trail of the length a satellite of the belt leaves during the exposure). It also picks up lines that
 are not trails, the diffraction spikes of bright stars for instance. So each line it finds is kept only
 when it shows as a thin trail on its own frame, over at least three quarters of its length, and is
-absent from the other frames at the same place. A line that is absent from the other frames but shows on
-a part of its length only is not masked, and the log marks it with `**` and names its frame: most often
-it lies at a slight angle across a trail that is masked anyway. Comparing is safe for these lines: what belongs to the sky is there on nearly every frame, another
+absent from the other frames at the same place. A line that stands out as a whole but shows on a part
+of its length only is cut into the pieces that show (`geoSplit`: runs of at least two sections at 4
+errors or more); the pieces replace the line, each is compared alone with the other frames, and the
+gap between two pieces of one line both kept is masked, as between the pieces of a trail of the scan.
+A line of which no piece shows over two sections in a row, absent from the other frames, is not
+masked, and the log marks it with `**` and names its frame: most often it lies at a slight angle
+across a trail that is masked anyway. A trail kept is then followed past the ends found by the
+detector (`geoExtend`), as the trails of the scan are, while it still shows as a thin trail (4 errors
+above the background over a segment, up to two segments bridged); the line is compared as the
+detector found it, and the longer trail replaces it only once it is kept. The mask is not carried on
+to the length a geostationary satellite covers during the exposure: a satellite can enter the shadow
+of the Earth inside the frame. Comparing is safe for these lines: what belongs to the sky is there on nearly every frame, another
 satellite of the belt on a few frames at most, and a line is taken for sky only when it is found on
 three quarters of the other frames. The test is stricter for them than for the lines of the scan: the
-other frames must show almost nothing at the place of the line. A line that could not be compared is not masked, and the log says how many. The lines found by
-the scan are masked as before. When nothing tells the direction of the belt, or with fewer than 5
+other frames must show almost nothing at the place of the line. A line that could not be compared is not masked, and the log says how many. When nothing tells the direction of the belt, or with fewer than 5
 frames in the group, this second search is not made and the log says so. Outside the belt nothing
 changes.
 

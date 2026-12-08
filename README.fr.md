@@ -325,7 +325,7 @@ le cas limite des filaments brillants s'en approche.
 5. Chaque ligne gardée est comparée aux autres brutes du groupe : un satellite ne passe qu'une fois à
    un endroit du ciel, donc une ligne retrouvée au même endroit sur les autres brutes fait partie du
    ciel et n'est pas masquée. Il faut au moins 5 brutes dans le groupe.
-6. Sur la ceinture géostationnaire, les règles changent : voir plus bas.
+6. Sur la ceinture géostationnaire, une seconde recherche s'ajoute : voir plus bas.
 
 Les valeurs (seuils, marges, nombres de brutes) sont dans [MAINTENANCE.md](MAINTENANCE.md), en anglais.
 
@@ -343,26 +343,37 @@ Les satellites arrivent souvent à la file, de deux façons qui demandent deux s
   chaque brute, une traînée aussi longue que ce mouvement pendant la pose, et sur la brute suivante, le
   tronçon suivant de la même ligne. Certains partagent un même créneau orbital, à une fraction de degré
   l'un de l'autre, et se suivent le long de la ceinture : sur la brute suivante, le second se trouve
-  exactement là où était le premier. Une comparaison avec les autres brutes y trouverait alors « quelque
-  chose au même endroit » et prendrait une vraie traînée pour du ciel.
+  exactement là où était le premier. Une comparaison avec les autres brutes y trouve alors « quelque
+  chose au même endroit » sur quelques brutes : elle ne doit pas prendre une vraie traînée pour du ciel.
 
 La stratégie dépend donc de l'endroit où se trouve le champ, que disent la déclinaison de la brute et
 la latitude du site :
 
 * **Loin de la ceinture**, les lignes gardées sont comparées aux autres brutes.
-* **Sur la ceinture**, ou quand l'en-tête ne le dit pas, toute ligne trouvée par le scan est masquée
-  sans comparaison. Puis chaque brute est cherchée une seconde fois le long de la direction de la
-  ceinture, et quelques degrés de part et d'autre pour les géosynchrones inclinés, avec le détecteur
-  de ClarkeMask : on trouve ainsi les traînées qui commencent ou finissent dans le champ, que le scan
-  peut manquer. Cette seconde recherche ramasse aussi des lignes qui ne sont pas des traînées, les
+* **Sur la ceinture**, le scan travaille comme partout ailleurs : une ligne qu'il retrouve au même
+  endroit sur les autres brutes n'est pas masquée par lui. Puis chaque brute est cherchée une seconde
+  fois le long de la direction de la ceinture, et quelques degrés de part et d'autre pour les
+  géosynchrones inclinés, avec le détecteur de ClarkeMask. Cette seconde recherche ne dépend pas du
+  scan, et elle est plus sensible : la direction est connue, et les géostationnaires sont peu
+  lumineux. Elle trouve les traînées qui commencent ou finissent dans le champ, que le scan peut
+  manquer, et les traînées faibles. Elle ramasse aussi des lignes qui ne sont pas des traînées, les
   aigrettes des étoiles brillantes par exemple : une ligne qu'elle trouve n'est gardée que si elle
-  ressort comme une traînée fine sur la plus grande partie de sa longueur sur sa propre brute, et
-  qu'elle est absente des autres brutes.
+  ressort comme une traînée fine sur sa propre brute et qu'elle est absente des autres brutes. Ce
+  qui fait partie du ciel est là sur presque toutes les brutes, un autre satellite de la ceinture sur
+  quelques brutes au plus : une ligne n'est prise pour du ciel que si la plupart des autres brutes
+  la montrent.
+* **Une traînée entière.** Une ligne de la seconde recherche qui ne ressort que sur une partie de sa
+  longueur est découpée en ses morceaux qui ressortent ; chaque morceau est comparé seul aux autres
+  brutes, et le trou entre deux morceaux gardés est masqué. Une traînée gardée est ensuite suivie
+  au-delà des bouts trouvés d'abord, tant qu'elle reste visible.
 * **La direction de la ceinture** vient de la solution astrométrique du groupe quand une brute en a
   une, sinon des traînées trouvées par le scan, sinon de l'angle de rotation de la caméra dans
   l'en-tête. L'en-tête ne dit pas si l'image est en miroir : les deux directions possibles sont alors
   cherchées.
-* **Quand l'outil n'est pas sûr** (une ligne qui ne ressort que sur une partie de sa longueur, une
+* **Quand l'en-tête ne dit pas où se trouve le champ** (pas de déclinaison ou pas d'échantillonnage),
+  les lignes trouvées par le scan sont masquées sans comparaison, et le journal demande les mots-clés
+  manquants.
+* **Quand l'outil n'est pas sûr** (une ligne dont aucun morceau ne ressort assez nettement, une
   direction qu'aucune traînée ne confirme, une ligne qui n'a pas pu être comparée), il ne masque pas,
   et le journal le signale par `**`.
 
@@ -372,7 +383,8 @@ jamais faite.
 ### Limites
 
 * Les traînées très faibles ne sont pas détectées : sous environ 1 σ par pixel dans la brute pour une
-  traînée fine, et davantage dans un champ chargé en structures brillantes. Dans un master de N brutes,
+  traînée fine, et davantage dans un champ chargé en structures brillantes. La seconde recherche le
+  long de la ceinture géostationnaire descend environ deux fois plus bas. Dans un master de N brutes,
   une telle traînée est encore N fois plus faible.
 * Des filaments de nébuleuse longs, brillants et très rectilignes peuvent s'approcher du niveau de
   liste. L'aperçu sert à ça.
