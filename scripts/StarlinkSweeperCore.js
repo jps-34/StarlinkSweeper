@@ -34,6 +34,11 @@ var NODATA_GROW  = 2;      // bins left out around no-data bins (masking option)
 var PROFILE_TEST = true;   // cross-profile test of the candidate lines (see profileTest)
 var PROF_SIG     = 3.0;    // significance of the peak above each side
 var PROF_WIDE_SIG = 2.0;   // noise allowance of the shoulders (wide structures)
+var SKY_TOP      = 0.998;  // fixed sky: share of its bins used to fit it to a frame (the brightest are left out)
+var SKY_CLIP     = 4.0;    // fixed sky: bins further than this from the fit (noise units) are left out of it
+var SKY_MIN_BINS = 1000;   // fixed sky: fewest bins for a fit
+var SKY_MIN_FRAMES = 3;    // fixed sky: fewest frames holding data in a bin for it to be known; with
+                           // fewer, a trail on one of them would make part of the sky there
 
 // =============================================================== numeric core
 // (no PixInsight object below this line: this section is also run under node
@@ -157,6 +162,109 @@ function binMeanNoData(src, w, h, b) {
          invalid[Y * W + X] = bad;
       }
    return { data: out, invalid: invalid, w: W, h: H };
+}
+
+function levelFrames(frames, invalids, n) {
+   // Level and scale of each frame against a reference frame of the group
+   // (the one holding data on the most bins), fitted as in removeFixedSky:
+   // frame = a * reference + b. Returns {scale, offset} such that
+   // scale * frame + offset is at the level of the reference (1 and 0 for the
+   // reference, and for a frame that cannot be fitted).
+   var m = frames.length, scale = new Float64Array(m), offset = new Float64Array(m), ref = 0, most = -1;
+   for (var f = 0; f < m; ++f) {
+      scale[f] = 1; offset[f] = 0;
+      var c = 0;
+      for (var i = 0; i < n; ++i) if (!invalids[f][i]) ++c;
+      if (c > most) { most = c; ref = f; }
+   }
+   var known = new Uint8Array(n);
+   for (var j = 0; j < n; ++j) known[j] = invalids[ref][j] ? 0 : 1;
+   var sky = { data: frames[ref], known: known };
+   for (var g = 0; g < m; ++g) {
+      if (g == ref) continue;
+      checkAbort();
+      var fit = removeFixedSky(frames[g], invalids[g], sky, n);
+      if (fit && fit.scale > 0) { scale[g] = 1 / fit.scale; offset[g] = -fit.offset / fit.scale; }
+   }
+   return { scale: scale, offset: offset };
+}
+
+function fixedSky(frames, invalids, n) {
+   // Fixed sky of a registered group at the scale of the scan (masking
+   // option): for each bin, the median of the frames that hold data there.
+   // What is the same on the frames of a registered group (stars, nebulae,
+   // diffraction spikes) stays in it; a satellite trail, on one frame only,
+   // does not. frames: bin-8 images of one size (binMeanNoData); invalids:
+   // their no-data maps. Returns {data, known, thin}: known is 0 where fewer
+   // than SKY_MIN_FRAMES frames hold data (a median of one or two frames keeps
+   // the trail of one of them); thin counts the bins where at least one frame
+   // holds data but fewer than SKY_MIN_FRAMES do. The frames are first brought
+   // to one level (levelFrames): frames of several nights, registered with
+   // shifts and rotations, would otherwise give a median with steps along the
+   // edges of each night's footprint, and those steps would be taken for
+   // lines once the sky is removed.
+   var m = frames.length, v = new Float64Array(m), out = new Float32Array(n), known = new Uint8Array(n), thin = 0;
+   var lv = levelFrames(frames, invalids, n);
+   for (var i = 0; i < n; ++i) {
+      var c = 0;
+      for (var f = 0; f < m; ++f) if (!invalids[f][i]) v[c++] = lv.scale[f] * frames[f][i] + lv.offset[f];
+      if (c == 0) continue;
+      if (c < SKY_MIN_FRAMES) { ++thin; continue; }
+      known[i] = 1;
+      var hi = kthSmallest(v, c, c >> 1);
+      if (c & 1) { out[i] = hi; continue; }
+      var lo = v[0];                          // after the select, v[0..c/2-1] <= hi
+      for (var k = 1; k < (c >> 1); ++k) if (v[k] > lo) lo = v[k];
+      out[i] = 0.5 * (lo + hi);
+   }
+   return { data: out, known: known, thin: thin };
+}
+
+function removeFixedSky(s, invalid, sky, n) {
+   // The frame s (bin-8 image, no-data map invalid) less the fixed sky of its
+   // group (fixedSky), fitted to it first: frame = scale * sky + offset on
+   // the bins that hold data in both, the brightest bins of the sky left out
+   // (SKY_TOP), then the bins away from the fit (SKY_CLIP), three times.
+   // Returns {data, invalid, scale, offset}, the no-data map now covering the
+   // bins where the sky is not known, or null when the fit is not possible.
+   var idx = new Int32Array(n), m = 0, c = new Float64Array(n), nk = 0;
+   for (var i = 0; i < n; ++i) if (sky.known[i]) c[nk++] = sky.data[i];
+   if (nk < SKY_MIN_BINS) return null;
+   var top = kthSmallest(c, nk, Math.min(nk - 1, Math.floor(SKY_TOP * nk)));
+   for (var j = 0; j < n; ++j)
+      if (sky.known[j] && !(invalid && invalid[j]) && sky.data[j] < top) idx[m++] = j;
+   if (m < SKY_MIN_BINS) return null;
+   var keep = new Uint8Array(m), r = new Float64Array(m), d = new Float64Array(m), a = 0, b = 0;
+   for (var k = 0; k < m; ++k) keep[k] = 1;
+   for (var pass = 0; pass < 3; ++pass) {
+      var cnt = 0, sx = 0, sy = 0;
+      for (var p = 0; p < m; ++p) if (keep[p]) { ++cnt; sx += sky.data[idx[p]]; sy += s[idx[p]]; }
+      if (cnt < SKY_MIN_BINS) return null;
+      var mx = sx / cnt, my = sy / cnt, sxx = 0, sxy = 0;
+      for (var q = 0; q < m; ++q) if (keep[q]) {
+         var dx = sky.data[idx[q]] - mx;
+         sxx += dx * dx; sxy += dx * (s[idx[q]] - my);
+      }
+      if (!(sxx > 0)) return null;
+      a = sxy / sxx; b = my - a * mx;
+      if (!isFinite(a) || !isFinite(b) || !(a > 0)) return null;
+      var nr = 0;
+      for (var t = 0; t < m; ++t) {
+         r[t] = s[idx[t]] - (a * sky.data[idx[t]] + b);
+         if (keep[t]) d[nr++] = r[t];
+      }
+      var med = medianOf(d, nr);
+      for (var u = 0; u < nr; ++u) d[u] = Math.abs(d[u] - med);
+      var sig = 1.4826 * medianOf(d, nr);
+      if (!(sig > 0)) break;
+      for (var t2 = 0; t2 < m; ++t2) keep[t2] = Math.abs(r[t2]) < SKY_CLIP * sig ? 1 : 0;
+   }
+   var out = new Float32Array(n), inv = new Uint8Array(n);
+   for (var o = 0; o < n; ++o) {
+      if ((invalid && invalid[o]) || !sky.known[o]) { inv[o] = 1; continue; }
+      out[o] = s[o] - (a * sky.data[o] + b);
+   }
+   return { data: out, invalid: inv, scale: a, offset: b };
 }
 
 function background(s, w, h) {
@@ -475,7 +583,7 @@ function endpoints(thetaDeg, rho, u0, u1, w, h, binning) {
             x1: Math.round((cx + rho * c - u1 * s) * binning), y1: Math.round((cy + rho * s + u1 * c) * binning) };
 }
 
-function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
+function analyseBinned(s8, w8, h8, invalid, maxLines, minLine, sky) {
    // s8: bin-8 mean image (Float32Array). Returns the analysis result.
    // invalid: optional no-data map of the bins (masking option, see normalise).
    // maxLines: lines kept, MAX_LINES when not given (the masking option keeps
@@ -483,9 +591,26 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
    // minLine: shortest line searched, MIN_LINE when not given (the masking
    // option goes lower to reach corners; a shorter line on a saturated star
    // is then always taken for a spike, since a spike can fill such a line).
+   // sky: optional fixed sky of the registered group of the frame (fixedSky;
+   // masking option). It is removed from the frame before the search
+   // (removeFixedSky), so that the structures of the sky do not take the
+   // places of the candidates. The saturated stars are then those of the
+   // frame as it is, and a line on one of them is not taken for a spike (the
+   // spikes went with the sky): it keeps its score and is flagged (star), for
+   // the caller to compare it with the other frames of the group before it
+   // is masked. Without sky, or when it cannot be fitted to the frame (the
+   // result then has no sky member), the scan is unchanged.
    var nKeep = maxLines || MAX_LINES;
    checkAbort();
+   var skyFit = sky ? removeFixedSky(s8, invalid, sky, w8 * h8) : null, stars = null;
+   if (skyFit) {
+      stars = normalise(s8, w8, h8, invalid).stars;
+      checkAbort();
+      s8 = skyFit.data;
+      invalid = skyFit.invalid;
+   }
    var norm = normalise(s8, w8, h8, invalid);
+   if (!stars) stars = norm.stars;
    checkAbort();
    var z8 = norm.z, v8 = norm.valid;
    // bin 16 of the clipped map, valid where all four pixels are valid
@@ -543,7 +668,8 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
          var seg = P8.segments(theta, rho);
          var ct = continuity(seg.sig);
          var shortLine = lineShare < MIN_LINE && (seg.umax - seg.umin) < MIN_LINE * Math.min(w8, h8);
-         var spike = (ct.run <= SPIKE_MAX_RUN || shortLine) && onBrightStar(theta, rho, ct.run, ct.start, norm.stars, seg.umin, seg.umax);
+         var onStar = (ct.run <= SPIKE_MAX_RUN || shortLine) && onBrightStar(theta, rho, ct.run, ct.start, stars, seg.umin, seg.umax);
+         var spike = onStar && !skyFit;
          var u0 = seg.umin + (seg.umax - seg.umin) * ct.start / N_SEG;
          var u1 = seg.umin + (seg.umax - seg.umin) * (ct.start + ct.run) / N_SEG;
          var prof = { reject: "", values: null };
@@ -552,6 +678,7 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
          lines.push({ score: (spike || prof.reject) ? 0 : ct.score, raw: ct.score, peak: best, angle: theta,
                       rho: rho, run: ct.run, spike: spike, reject: prof.reject, profile: prof.values,
                       u0: u0, u1: u1 });
+         if (skyFit && onStar) lines[lines.length - 1].star = true;
          for (var f3 = 0; f3 < nf; ++f3)
             for (var r2 = Math.max(0, ra - 2); r2 <= Math.min(hi - lo - 1, ra + 2); ++r2) sub[f3 * (hi - lo) + r2] = 0;
       }
@@ -582,8 +709,10 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
    }
    rejected.sort(function (a, b) { return b.raw - a.raw; });
    var score = kept.length ? kept[0].score : (lines.length ? lines[0].score : 0);
-   return { score: score, coarse: coarseBest, lines: kept, rejected: rejected, nStars: norm.stars.length,
-            preview: norm.preview, pw: w8, ph: h8 };
+   var result = { score: score, coarse: coarseBest, lines: kept, rejected: rejected, nStars: stars.length,
+                  preview: norm.preview, pw: w8, ph: h8 };
+   if (skyFit) result.sky = { scale: skyFit.scale, offset: skyFit.offset };
+   return result;
 }
 
 // ============================================================ end of core
@@ -705,12 +834,12 @@ function coreSource() {
              N_SEG: N_SEG, MIN_RUN: MIN_RUN, SEG_MIN_SIG: SEG_MIN_SIG, SPIKE_MAX_RUN: SPIKE_MAX_RUN, MIN_LINE: MIN_LINE,
              MAX_CAND: MAX_CAND, FLOOR: FLOOR, MARGIN: MARGIN, STAR_SUM: STAR_SUM, MAX_LINES: MAX_LINES,
              NODATA_GROW: NODATA_GROW, PROFILE_TEST: PROFILE_TEST, PROF_SIG: PROF_SIG,
-             PROF_WIDE_SIG: PROF_WIDE_SIG,
+             PROF_WIDE_SIG: PROF_WIDE_SIG, SKY_TOP: SKY_TOP, SKY_CLIP: SKY_CLIP, SKY_MIN_BINS: SKY_MIN_BINS, SKY_MIN_FRAMES: SKY_MIN_FRAMES,
              TYPE_KEYWORDS: TYPE_KEYWORDS };
    var src = [ "var verboseLog = false, abortRequested = null;" ];
    for (var k in c) src.push("var " + k + " = " + JSON.stringify(c[k]) + ";");
    var functions = [ checkAbort, kthSmallest, medianOf, robustSigma, binMean, medianFilter, fillNoData,
-                     binMeanNoData, background, normalise, profileTest, Projector, continuity, onBrightStar, endpoints,
+                     binMeanNoData, levelFrames, fixedSky, removeFixedSky, background, normalise, profileTest, Projector, continuity, onBrightStar, endpoints,
                      analyseBinned, frameType, frameTypeFromKeywords, stage, keywordsType, readBinnedImage,
                      analyseFile ];
    for (var i = 0; i < functions.length; ++i) src.push(functions[i].toString());
@@ -804,6 +933,9 @@ function scanFiles(files, lightsOnly, threads, onResult, abort) {
 var StarlinkSweeperScan = {
    FINE_BIN: FINE_BIN,
    binMeanNoData: binMeanNoData,
+   levelFrames: levelFrames,
+   fixedSky: fixedSky,
+   SKY_MIN_FRAMES: SKY_MIN_FRAMES,
    analyseBinned: analyseBinned,
    coreSource: coreSource,
    checkAbort: checkAbort,

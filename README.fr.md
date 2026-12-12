@@ -362,6 +362,9 @@ la latitude du site :
   qui fait partie du ciel est là sur presque toutes les brutes, un autre satellite de la ceinture sur
   quelques brutes au plus : une ligne n'est prise pour du ciel que si la plupart des autres brutes
   la montrent.
+* **Durée.** Sur la ceinture, cette seconde recherche rend le masquage plusieurs fois plus long qu'en
+  dehors : c'est normal, c'est elle qui trouve les géostationnaires peu lumineux. Loin de la ceinture,
+  elle n'est pas faite, et le masquage reste rapide.
 * **Une traînée entière.** Une ligne de la seconde recherche qui ne ressort que sur une partie de sa
   longueur est découpée en ses morceaux qui ressortent ; chaque morceau est comparé seul aux autres
   brutes, et le trou entre deux morceaux gardés est masqué. Une traînée gardée est ensuite suivie

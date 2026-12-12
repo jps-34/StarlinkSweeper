@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.1.0 (2026-12-12)
+
+More faint trails are masked.
+
+* The sky common to the frames of a group (nebulae, gradients, faint structures) is removed from each
+  frame before the search: faint trails stand out better.
+* More faint trails are masked, notably along the geostationary belt, and masked along a greater part
+  of their length.
+* One of the hardest cases: a geostationary satellite comes back to the same place of the registered
+  frames from one night to the next, about four minutes earlier each day, and can then be taken for the
+  sky. Such trails are now masked along a greater part of their length.
+* The search along the geostationary belt takes longer than before.
+
 ## 2.0.1 (2026-12-08)
 
 More geostationary trails are masked, and masked along their whole length. I owe this version to

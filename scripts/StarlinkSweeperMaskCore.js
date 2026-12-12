@@ -727,6 +727,10 @@ function StarlinkSweeperMaskCoreFactory()
             // within its extent add nothing but width, and are ignored.
             if ( dup.reason == found[f].reason && extendsBeyond( found[f], dup, 0.25 * opt.segment ) )
                ( dup.versions = dup.versions || [] ).push( found[f] );
+            // every version with the same decision, kept for the caller: a trail followed
+            // past its ends (faint, broken end) may go further from one grid than from another
+            if ( dup.reason == found[f].reason )
+               ( dup.alternatives = dup.alternatives || [] ).push( found[f] );
             continue;
          }
          // made of crossings of stronger trails at another angle: not a trail
@@ -836,6 +840,7 @@ function StarlinkSweeperMaskCoreFactory()
       robustStats: robustStats,
       detect: detect,
       detectAll: detectAll,
+      extendsBeyond: extendsBeyond,
       rasterize: rasterize
    };
 }

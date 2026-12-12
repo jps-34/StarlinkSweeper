@@ -325,6 +325,9 @@ of the site tell:
   it shows as a thin trail on its own frame and is absent from the other frames. What belongs to the
   sky is there on nearly every frame, another satellite of the belt on a few frames at most: a line is
   taken for sky only when most of the other frames show it.
+* **Time.** On the belt, this second search makes the masking several times longer than away from
+  it: that is expected, it is what finds the faint geostationary trails. Away from the belt it is not
+  made, and the masking stays fast.
 * **A whole trail.** A line of the second search that shows on a part of its length only is cut into
   the pieces that show; each piece is compared alone with the other frames, and the gap between two
   pieces kept is masked. A trail kept is then followed past the ends found first, while it still

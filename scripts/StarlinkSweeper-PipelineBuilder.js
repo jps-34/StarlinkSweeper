@@ -49,6 +49,11 @@ var NODATA_GROW  = 2;      // bins left out around no-data bins (masking option)
 var PROFILE_TEST = true;   // cross-profile test of the candidate lines (see profileTest)
 var PROF_SIG     = 3.0;    // significance of the peak above each side
 var PROF_WIDE_SIG = 2.0;   // noise allowance of the shoulders (wide structures)
+var SKY_TOP      = 0.998;  // fixed sky: share of its bins used to fit it to a frame (the brightest are left out)
+var SKY_CLIP     = 4.0;    // fixed sky: bins further than this from the fit (noise units) are left out of it
+var SKY_MIN_BINS = 1000;   // fixed sky: fewest bins for a fit
+var SKY_MIN_FRAMES = 3;    // fixed sky: fewest frames holding data in a bin for it to be known; with
+                           // fewer, a trail on one of them would make part of the sky there
 
 // =============================================================== numeric core
 // (no PixInsight object below this line: this section is also run under node
@@ -172,6 +177,109 @@ function binMeanNoData(src, w, h, b) {
          invalid[Y * W + X] = bad;
       }
    return { data: out, invalid: invalid, w: W, h: H };
+}
+
+function levelFrames(frames, invalids, n) {
+   // Level and scale of each frame against a reference frame of the group
+   // (the one holding data on the most bins), fitted as in removeFixedSky:
+   // frame = a * reference + b. Returns {scale, offset} such that
+   // scale * frame + offset is at the level of the reference (1 and 0 for the
+   // reference, and for a frame that cannot be fitted).
+   var m = frames.length, scale = new Float64Array(m), offset = new Float64Array(m), ref = 0, most = -1;
+   for (var f = 0; f < m; ++f) {
+      scale[f] = 1; offset[f] = 0;
+      var c = 0;
+      for (var i = 0; i < n; ++i) if (!invalids[f][i]) ++c;
+      if (c > most) { most = c; ref = f; }
+   }
+   var known = new Uint8Array(n);
+   for (var j = 0; j < n; ++j) known[j] = invalids[ref][j] ? 0 : 1;
+   var sky = { data: frames[ref], known: known };
+   for (var g = 0; g < m; ++g) {
+      if (g == ref) continue;
+      checkAbort();
+      var fit = removeFixedSky(frames[g], invalids[g], sky, n);
+      if (fit && fit.scale > 0) { scale[g] = 1 / fit.scale; offset[g] = -fit.offset / fit.scale; }
+   }
+   return { scale: scale, offset: offset };
+}
+
+function fixedSky(frames, invalids, n) {
+   // Fixed sky of a registered group at the scale of the scan (masking
+   // option): for each bin, the median of the frames that hold data there.
+   // What is the same on the frames of a registered group (stars, nebulae,
+   // diffraction spikes) stays in it; a satellite trail, on one frame only,
+   // does not. frames: bin-8 images of one size (binMeanNoData); invalids:
+   // their no-data maps. Returns {data, known, thin}: known is 0 where fewer
+   // than SKY_MIN_FRAMES frames hold data (a median of one or two frames keeps
+   // the trail of one of them); thin counts the bins where at least one frame
+   // holds data but fewer than SKY_MIN_FRAMES do. The frames are first brought
+   // to one level (levelFrames): frames of several nights, registered with
+   // shifts and rotations, would otherwise give a median with steps along the
+   // edges of each night's footprint, and those steps would be taken for
+   // lines once the sky is removed.
+   var m = frames.length, v = new Float64Array(m), out = new Float32Array(n), known = new Uint8Array(n), thin = 0;
+   var lv = levelFrames(frames, invalids, n);
+   for (var i = 0; i < n; ++i) {
+      var c = 0;
+      for (var f = 0; f < m; ++f) if (!invalids[f][i]) v[c++] = lv.scale[f] * frames[f][i] + lv.offset[f];
+      if (c == 0) continue;
+      if (c < SKY_MIN_FRAMES) { ++thin; continue; }
+      known[i] = 1;
+      var hi = kthSmallest(v, c, c >> 1);
+      if (c & 1) { out[i] = hi; continue; }
+      var lo = v[0];                          // after the select, v[0..c/2-1] <= hi
+      for (var k = 1; k < (c >> 1); ++k) if (v[k] > lo) lo = v[k];
+      out[i] = 0.5 * (lo + hi);
+   }
+   return { data: out, known: known, thin: thin };
+}
+
+function removeFixedSky(s, invalid, sky, n) {
+   // The frame s (bin-8 image, no-data map invalid) less the fixed sky of its
+   // group (fixedSky), fitted to it first: frame = scale * sky + offset on
+   // the bins that hold data in both, the brightest bins of the sky left out
+   // (SKY_TOP), then the bins away from the fit (SKY_CLIP), three times.
+   // Returns {data, invalid, scale, offset}, the no-data map now covering the
+   // bins where the sky is not known, or null when the fit is not possible.
+   var idx = new Int32Array(n), m = 0, c = new Float64Array(n), nk = 0;
+   for (var i = 0; i < n; ++i) if (sky.known[i]) c[nk++] = sky.data[i];
+   if (nk < SKY_MIN_BINS) return null;
+   var top = kthSmallest(c, nk, Math.min(nk - 1, Math.floor(SKY_TOP * nk)));
+   for (var j = 0; j < n; ++j)
+      if (sky.known[j] && !(invalid && invalid[j]) && sky.data[j] < top) idx[m++] = j;
+   if (m < SKY_MIN_BINS) return null;
+   var keep = new Uint8Array(m), r = new Float64Array(m), d = new Float64Array(m), a = 0, b = 0;
+   for (var k = 0; k < m; ++k) keep[k] = 1;
+   for (var pass = 0; pass < 3; ++pass) {
+      var cnt = 0, sx = 0, sy = 0;
+      for (var p = 0; p < m; ++p) if (keep[p]) { ++cnt; sx += sky.data[idx[p]]; sy += s[idx[p]]; }
+      if (cnt < SKY_MIN_BINS) return null;
+      var mx = sx / cnt, my = sy / cnt, sxx = 0, sxy = 0;
+      for (var q = 0; q < m; ++q) if (keep[q]) {
+         var dx = sky.data[idx[q]] - mx;
+         sxx += dx * dx; sxy += dx * (s[idx[q]] - my);
+      }
+      if (!(sxx > 0)) return null;
+      a = sxy / sxx; b = my - a * mx;
+      if (!isFinite(a) || !isFinite(b) || !(a > 0)) return null;
+      var nr = 0;
+      for (var t = 0; t < m; ++t) {
+         r[t] = s[idx[t]] - (a * sky.data[idx[t]] + b);
+         if (keep[t]) d[nr++] = r[t];
+      }
+      var med = medianOf(d, nr);
+      for (var u = 0; u < nr; ++u) d[u] = Math.abs(d[u] - med);
+      var sig = 1.4826 * medianOf(d, nr);
+      if (!(sig > 0)) break;
+      for (var t2 = 0; t2 < m; ++t2) keep[t2] = Math.abs(r[t2]) < SKY_CLIP * sig ? 1 : 0;
+   }
+   var out = new Float32Array(n), inv = new Uint8Array(n);
+   for (var o = 0; o < n; ++o) {
+      if ((invalid && invalid[o]) || !sky.known[o]) { inv[o] = 1; continue; }
+      out[o] = s[o] - (a * sky.data[o] + b);
+   }
+   return { data: out, invalid: inv, scale: a, offset: b };
 }
 
 function background(s, w, h) {
@@ -490,7 +598,7 @@ function endpoints(thetaDeg, rho, u0, u1, w, h, binning) {
             x1: Math.round((cx + rho * c - u1 * s) * binning), y1: Math.round((cy + rho * s + u1 * c) * binning) };
 }
 
-function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
+function analyseBinned(s8, w8, h8, invalid, maxLines, minLine, sky) {
    // s8: bin-8 mean image (Float32Array). Returns the analysis result.
    // invalid: optional no-data map of the bins (masking option, see normalise).
    // maxLines: lines kept, MAX_LINES when not given (the masking option keeps
@@ -498,9 +606,26 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
    // minLine: shortest line searched, MIN_LINE when not given (the masking
    // option goes lower to reach corners; a shorter line on a saturated star
    // is then always taken for a spike, since a spike can fill such a line).
+   // sky: optional fixed sky of the registered group of the frame (fixedSky;
+   // masking option). It is removed from the frame before the search
+   // (removeFixedSky), so that the structures of the sky do not take the
+   // places of the candidates. The saturated stars are then those of the
+   // frame as it is, and a line on one of them is not taken for a spike (the
+   // spikes went with the sky): it keeps its score and is flagged (star), for
+   // the caller to compare it with the other frames of the group before it
+   // is masked. Without sky, or when it cannot be fitted to the frame (the
+   // result then has no sky member), the scan is unchanged.
    var nKeep = maxLines || MAX_LINES;
    checkAbort();
+   var skyFit = sky ? removeFixedSky(s8, invalid, sky, w8 * h8) : null, stars = null;
+   if (skyFit) {
+      stars = normalise(s8, w8, h8, invalid).stars;
+      checkAbort();
+      s8 = skyFit.data;
+      invalid = skyFit.invalid;
+   }
    var norm = normalise(s8, w8, h8, invalid);
+   if (!stars) stars = norm.stars;
    checkAbort();
    var z8 = norm.z, v8 = norm.valid;
    // bin 16 of the clipped map, valid where all four pixels are valid
@@ -558,7 +683,8 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
          var seg = P8.segments(theta, rho);
          var ct = continuity(seg.sig);
          var shortLine = lineShare < MIN_LINE && (seg.umax - seg.umin) < MIN_LINE * Math.min(w8, h8);
-         var spike = (ct.run <= SPIKE_MAX_RUN || shortLine) && onBrightStar(theta, rho, ct.run, ct.start, norm.stars, seg.umin, seg.umax);
+         var onStar = (ct.run <= SPIKE_MAX_RUN || shortLine) && onBrightStar(theta, rho, ct.run, ct.start, stars, seg.umin, seg.umax);
+         var spike = onStar && !skyFit;
          var u0 = seg.umin + (seg.umax - seg.umin) * ct.start / N_SEG;
          var u1 = seg.umin + (seg.umax - seg.umin) * (ct.start + ct.run) / N_SEG;
          var prof = { reject: "", values: null };
@@ -567,6 +693,7 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
          lines.push({ score: (spike || prof.reject) ? 0 : ct.score, raw: ct.score, peak: best, angle: theta,
                       rho: rho, run: ct.run, spike: spike, reject: prof.reject, profile: prof.values,
                       u0: u0, u1: u1 });
+         if (skyFit && onStar) lines[lines.length - 1].star = true;
          for (var f3 = 0; f3 < nf; ++f3)
             for (var r2 = Math.max(0, ra - 2); r2 <= Math.min(hi - lo - 1, ra + 2); ++r2) sub[f3 * (hi - lo) + r2] = 0;
       }
@@ -597,8 +724,10 @@ function analyseBinned(s8, w8, h8, invalid, maxLines, minLine) {
    }
    rejected.sort(function (a, b) { return b.raw - a.raw; });
    var score = kept.length ? kept[0].score : (lines.length ? lines[0].score : 0);
-   return { score: score, coarse: coarseBest, lines: kept, rejected: rejected, nStars: norm.stars.length,
-            preview: norm.preview, pw: w8, ph: h8 };
+   var result = { score: score, coarse: coarseBest, lines: kept, rejected: rejected, nStars: stars.length,
+                  preview: norm.preview, pw: w8, ph: h8 };
+   if (skyFit) result.sky = { scale: skyFit.scale, offset: skyFit.offset };
+   return result;
 }
 
 // ============================================================ end of core
@@ -720,12 +849,12 @@ function coreSource() {
              N_SEG: N_SEG, MIN_RUN: MIN_RUN, SEG_MIN_SIG: SEG_MIN_SIG, SPIKE_MAX_RUN: SPIKE_MAX_RUN, MIN_LINE: MIN_LINE,
              MAX_CAND: MAX_CAND, FLOOR: FLOOR, MARGIN: MARGIN, STAR_SUM: STAR_SUM, MAX_LINES: MAX_LINES,
              NODATA_GROW: NODATA_GROW, PROFILE_TEST: PROFILE_TEST, PROF_SIG: PROF_SIG,
-             PROF_WIDE_SIG: PROF_WIDE_SIG,
+             PROF_WIDE_SIG: PROF_WIDE_SIG, SKY_TOP: SKY_TOP, SKY_CLIP: SKY_CLIP, SKY_MIN_BINS: SKY_MIN_BINS, SKY_MIN_FRAMES: SKY_MIN_FRAMES,
              TYPE_KEYWORDS: TYPE_KEYWORDS };
    var src = [ "var verboseLog = false, abortRequested = null;" ];
    for (var k in c) src.push("var " + k + " = " + JSON.stringify(c[k]) + ";");
    var functions = [ checkAbort, kthSmallest, medianOf, robustSigma, binMean, medianFilter, fillNoData,
-                     binMeanNoData, background, normalise, profileTest, Projector, continuity, onBrightStar, endpoints,
+                     binMeanNoData, levelFrames, fixedSky, removeFixedSky, background, normalise, profileTest, Projector, continuity, onBrightStar, endpoints,
                      analyseBinned, frameType, frameTypeFromKeywords, stage, keywordsType, readBinnedImage,
                      analyseFile ];
    for (var i = 0; i < functions.length; ++i) src.push(functions[i].toString());
@@ -819,6 +948,9 @@ function scanFiles(files, lightsOnly, threads, onResult, abort) {
 var StarlinkSweeperScan = {
    FINE_BIN: FINE_BIN,
    binMeanNoData: binMeanNoData,
+   levelFrames: levelFrames,
+   fixedSky: fixedSky,
+   SKY_MIN_FRAMES: SKY_MIN_FRAMES,
    analyseBinned: analyseBinned,
    coreSource: coreSource,
    checkAbort: checkAbort,
@@ -1557,6 +1689,10 @@ function StarlinkSweeperMaskCoreFactory()
             // within its extent add nothing but width, and are ignored.
             if ( dup.reason == found[f].reason && extendsBeyond( found[f], dup, 0.25 * opt.segment ) )
                ( dup.versions = dup.versions || [] ).push( found[f] );
+            // every version with the same decision, kept for the caller: a trail followed
+            // past its ends (faint, broken end) may go further from one grid than from another
+            if ( dup.reason == found[f].reason )
+               ( dup.alternatives = dup.alternatives || [] ).push( found[f] );
             continue;
          }
          // made of crossings of stronger trails at another angle: not a trail
@@ -1666,6 +1802,7 @@ function StarlinkSweeperMaskCoreFactory()
       robustStats: robustStats,
       detect: detect,
       detectAll: detectAll,
+      extendsBeyond: extendsBeyond,
       rasterize: rasterize
    };
 }
@@ -1720,7 +1857,7 @@ var StarlinkSweeperMaskEngine = ( function()
 {
    "use strict";
 
-   var VERSION = "2.0.1";
+   var VERSION = "2.1.0";
    var NO_SWAP_FILE = 0xFFFFFFFF;    // UndoFlag_NoSwapFile
    var MASK_HINTS = "compression-codec zlib+sh";
 
@@ -1747,6 +1884,10 @@ var StarlinkSweeperMaskEngine = ( function()
                             // are compared with the other frames of the group like any other
       geoMaxAngle: 6,       // deg: that search covers this far on either side of the direction of the belt,
                             // where the inclined geosynchronous objects cross it
+      geoAngleStep: 0.25,   // deg: step between the directions tried by that search (tilted grids of the mask
+                            // core): a faint trail between two of them is seen off by up to half a step, and
+                            // over a whole frame that drift takes it off its own line; the belt direction is
+                            // known to about 0.1-0.2 deg only, so a coarser step makes the result depend on it
       geoCoreK: 5,          // core threshold of that search (coreK of the mask core, in units of the noise of
                             // the excess), lower than the default of the detector: the direction is known,
                             // geostationary satellites are faint and every line of the search is compared
@@ -1772,6 +1913,11 @@ var StarlinkSweeperMaskEngine = ( function()
       geoNear: 7,           // deg: trails this near the direction of the solution (or of its mirror) confirm it
       geoShare: 0.75,       // a line of that search must stand at crossK errors or more over this share of
                             // its sections (all of them on a line of four sections or fewer)
+      geoVersionK: 2.5,     // a version of a trail of that search found on another grid lengthens the trail only
+                            // where what it adds past an end stands at this many errors over its local
+                            // background (a stretch of noise taken for the trail running on does not)
+      geoStandOut: 2.5,     // a line of that search judged part of the sky is kept when this many times as high on its
+                            // frame as the median of the other frames (a faint trail on a nebula)
       geoRatio: 0.15,       // a line of that search is kept only when the other frames show less than this
                             // fraction of its height at its place (crossRatio for the lines of the scan): the
                             // search returns mostly lines that are not trails, and a satellite trail leaves
@@ -1791,6 +1937,16 @@ var StarlinkSweeperMaskEngine = ( function()
                             // cases, the lines of a frame without declination or image scale in the header
                             // are masked without comparison
       crossFrames: 24,      // frames read for the check, spread over the group
+      fixedSky: true,       // what is the same on the frames of a registered group (stars, nebulae, diffraction
+                            // spikes: the fixed sky, median of frames spread over the group at the scale of the
+                            // scan) is removed from each frame before the scan, so that the structures of the
+                            // sky do not take the places of the candidate lines. Needs the comparison with the
+                            // other frames (crossCheck) and a group of skyMinFrames frames of one size;
+                            // otherwise the frames are scanned as they are. A line of the scan on a saturated
+                            // star is then no longer taken for a spike: it is masked only when the comparison
+                            // with the other frames was made and tells it is a trail
+      skyFrames: 24,        // frames read for the fixed sky, spread over the group
+      skyMinFrames: 8,      // smallest group for it
       crossMinFrames: 5,    // smallest group checked (the check is skipped on fewer frames, the log says so)
       crossK: 4,            // errors of the profile: a line lower than this on its frame does not show as a
                             // thin trail there (edge of a bright area, not a satellite): not masked
@@ -2342,18 +2498,23 @@ var StarlinkSweeperMaskEngine = ( function()
       // or running on from its end, shows on a part of its length only. Asked
       // last, of the lines absent from the other frames, so that the log can
       // tell these few unsure lines from the many that are part of the sky.
+      // A line standing at crossK errors or more at both its ends is not one
+      // of those (they show at one end, or in the middle): a faint trail that
+      // fades on a stretch of its length (a brighter area of the sky, a star).
       var sc = ( pk.sections || [] ).slice();
       if ( sc.length == 0 )
          return true;                                   // the whole-line profile decides
+      if ( sc.length >= 2 && sc[0] >= opt.crossK && sc[sc.length - 1] >= opt.crossK )
+         return true;
       sc.sort( function( a, b ) { return a - b; } );
       return sc[Math.floor( ( 1 - opt.geoShare ) * ( sc.length - 1 ) )] >= opt.crossK;
    }
 
    function geoOptions( opt )
    {
-      // Options of the search along the belt for the mask core: geoMaxAngle,
-      // then whatever the caller set in geoDetect.
-      var o = { maxAngle: opt.geoMaxAngle };
+      // Options of the search along the belt for the mask core: geoMaxAngle and
+      // geoAngleStep, then whatever the caller set in geoDetect.
+      var o = { maxAngle: opt.geoMaxAngle, angleStep: opt.geoAngleStep };
       if ( opt.geoDetect ) for ( var k in opt.geoDetect ) o[k] = opt.geoDetect[k];
       return o;
    }
@@ -2519,16 +2680,31 @@ var StarlinkSweeperMaskEngine = ( function()
    {
       // Trails of one frame (full: channelMean, W x H). d: {minScore,
       // groupAngle, keepDistance, detect, binning, minSpeed, edgeReach, extend,
-      // extendK, extendGap, bridge, geoSpeed}. S: the
+      // extendK, extendGap, bridge, geoSpeed, sky}. d.sky: fixed sky of the
+      // group at the scale of the scan ({data, known, w, h}, groupSky) or
+      // null. S: the
       // scan core (binMeanNoData, analyseBinned, FINE_BIN); MC: the mask core;
       // optics: frameOptics() of the frame or null (no length check). Returns a
       // result for MC.rasterize ({w, h, theta, trails}) with the scan summary.
       var b8 = S.binMeanNoData( full, W, H, S.FINE_BIN );
-      var scan = S.analyseBinned( b8.data, b8.w, b8.h, b8.invalid, 100, d.minLine );
+      var sky = d.sky && d.sky.w == b8.w && d.sky.h == b8.h ? d.sky : undefined;
+      var scan = S.analyseBinned( b8.data, b8.w, b8.h, b8.invalid, 100, d.minLine, sky );
+      var lines = scan.lines, score = scan.score;
+      if ( scan.sky )
+      {
+         // the frame as it is is scanned too, and the lines of both scans are
+         // followed: with the fixed sky removed, a short trail riding on a broad
+         // structure of the sky (that lifted its whole line) can drop out of the
+         // candidates, and the masking never misses a line the scan of the frame
+         // as it is gives
+         var plainScan = S.analyseBinned( b8.data, b8.w, b8.h, b8.invalid, 100, d.minLine );
+         lines = lines.concat( plainScan.lines );
+         if ( plainScan.score > score ) score = plainScan.score;
+      }
       var cand = [];
-      for ( var i = 0; i < scan.lines.length; ++i )
-         if ( scan.lines[i].score >= d.minScore )
-            cand.push( scan.lines[i] );
+      for ( var i = 0; i < lines.length; ++i )
+         if ( lines[i].score >= d.minScore )
+            cand.push( lines[i] );
       cand.sort( function( a, b ) { return b.score - a.score; } );
       var groups = [];
       for ( var k = 0; k < cand.length; ++k )
@@ -2556,11 +2732,18 @@ var StarlinkSweeperMaskEngine = ( function()
          rejected += r.rejected.length;
          for ( var t = 0; t < r.trails.length; ++t )
          {
-            var gm = r.trails[t].geometry, best = 1e9;
+            var gm = r.trails[t].geometry, best = 1e9, star = false;
             for ( var l = 0; l < groups[q].lines.length; ++l )
-               best = Math.min( best, Math.abs( gm.x * c + gm.y * s - ratio * groups[q].lines[l].rho ) );
+            {
+               var gap = Math.abs( gm.x * c + gm.y * s - ratio * groups[q].lines[l].rho );
+               if ( gap < best ) { best = gap; star = !!groups[q].lines[l].star; }
+            }
             if ( best <= d.keepDistance )
+            {
+               // the nearest line of the scan lies on a saturated star (fixed sky removed): to be compared
+               if ( star ) r.trails[t].star = true;
                kept.push( r.trails[t] );
+            }
             else
                ++far;
          }
@@ -2588,7 +2771,15 @@ var StarlinkSweeperMaskEngine = ( function()
          trails = trails.concat( kept );
       }
       // the lines kept, measured on this frame for the cross check with the other frames of the group
-      var probes = [], scale = 0;
+      var probes = [], scale = 0, onStar = 0;
+      if ( !d.crossCheck && scan.sky )
+      {
+         // never compared: the lines on a saturated star are not masked (not expected, the fixed sky needs the check)
+         var plain = [];
+         for ( var ts = 0; ts < trails.length; ++ts )
+            if ( !trails[ts].star ) plain.push( trails[ts] );
+         trails = plain;
+      }
       if ( d.crossCheck && trails.length > 0 )
       {
          scale = frameScale( det.data );
@@ -2598,18 +2789,25 @@ var StarlinkSweeperMaskEngine = ( function()
             var pr = lineProbe( trails, chains[key] ), hl = lineHeightLocal( det.data, det.w, det.h, pr );
             pr.trails = chains[key];
             pr.geo = false;                     // a whole geostationary trail: never compared
+            pr.star = false;                    // on a saturated star, fixed sky removed: masked only if compared
             for ( var gi = 0; gi < chains[key].length; ++gi )
+            {
                if ( wholeTrail( trails[chains[key][gi]], det.data, det.w, det.h, d.edgeReach / d.binning, wholeLength ) )
                   pr.geo = true;
+               if ( trails[chains[key][gi]].star )
+                  pr.star = true;
+            }
+            if ( pr.star ) ++onStar;
             pr.height = hl ? hl.height : NaN;
             pr.err = hl ? hl.err : NaN;
             pr.sections = lineSections( det.data, det.w, det.h, pr, d.crossSection );
             probes.push( pr );
          }
       }
-      return { w: det.w, h: det.h, theta: 0, trails: trails, score: scan.score, candidates: cand.length,
+      return { w: det.w, h: det.h, theta: 0, trails: trails, score: score, candidates: cand.length,
                directions: groups.length, far: far, rejected: rejected, short: short, lengthChecked: minLength > 0,
-               extended: extended, bridged: bridged, bridgedLength: bridgedLength, probes: probes, scale: scale };
+               extended: extended, bridged: bridged, bridgedLength: bridgedLength, probes: probes, scale: scale,
+               sky: !!scan.sky, skyAsked: !!sky, onStar: onStar };
    }
 
    function frameDetection( d )
@@ -2620,8 +2818,30 @@ var StarlinkSweeperMaskEngine = ( function()
       var S = { FINE_BIN: FINE_BIN, binMeanNoData: binMeanNoData, analyseBinned: analyseBinned };
       var res = detectFrame( fr.data, fr.width, fr.height, d, S, StarlinkSweeperMaskCore, fr.optics );
       res.belt = fr.belt;
+      if ( res.sky && fr.belt != "out" )
+      {
+         // the direction of the belt (frames in it or without position) is taken from the trails of the
+         // frame as it is (no fixed sky removed), as without the fixed sky: the trails found with it
+         // give more angles, and a direction moved by a few thousandths of a degree loses faint
+         // trails of the search
+         var plain = {};
+         for ( var key in d ) plain[key] = d[key];
+         plain.sky = null;
+         plain.crossCheck = false;
+         var pr = detectFrame( fr.data, fr.width, fr.height, plain, S, StarlinkSweeperMaskCore, fr.optics );
+         res.plainAngles = [];
+         for ( var pt = 0; pt < pr.trails.length; ++pt ) res.plainAngles.push( pr.trails[pt].geometry.angle );
+      }
       res.rotation = fr.rotation;
       return { result: res, width: fr.width, height: fr.height, seconds: ( Date.now() - t0 ) / 1000 };
+   }
+
+   function scanFrame( d )
+   {
+      // Body of a thread: frame d.path at the scale of the scan, for the fixed
+      // sky of its group (groupSky).
+      var fr = readFrame( d.path ), b8 = binMeanNoData( fr.data, fr.width, fr.height, FINE_BIN );
+      return { data: b8.data, invalid: b8.invalid, w: b8.w, h: b8.h };
    }
 
    function threadSource( body )
@@ -2632,7 +2852,7 @@ var StarlinkSweeperMaskEngine = ( function()
                   "var StarlinkSweeperMaskCore = ( " + StarlinkSweeperMaskCoreFactory.toString() + " )();" ];
       var helpers = [ channelMean, frameOptics, frameRotation, beltZone, readFrame, trailChains, reachesEdge, lengthRule, wholeTrail,
                       bridgeGaps, frameScale,
-                      lineProbe, lineHeightLocal, lineSections, thinTrail, evenTrail, extendTrail, alreadyFound, detectFrame ];
+                      lineProbe, lineHeightLocal, lineSections, thinTrail, evenTrail, extendTrail, furthestVersions, alreadyFound, detectFrame ];
       for ( var i = 0; i < helpers.length; ++i )
          src.push( helpers[i].toString() );
       src.push( "( " + body.toString() + " )" );
@@ -2644,7 +2864,7 @@ var StarlinkSweeperMaskEngine = ( function()
       return { minScore: opt.minScore, minLine: opt.minLine, groupAngle: opt.groupAngle, keepDistance: opt.keepDistance,
                detect: opt.detect, binning: opt.binning, minSpeed: opt.minSpeed, edgeReach: opt.edgeReach,
                extend: opt.extend, extendK: opt.extendK, extendGap: opt.extendGap, bridge: opt.bridge,
-               geoSpeed: opt.geoSpeed, crossCheck: opt.crossCheck, crossSection: opt.crossSection };
+               geoSpeed: opt.geoSpeed, crossCheck: opt.crossCheck, crossSection: opt.crossSection, sky: opt.sky || null };
    }
 
    function threadCount( opt, paths )
@@ -2882,6 +3102,7 @@ var StarlinkSweeperMaskEngine = ( function()
                   trails: res.trails, far: res.far, rejected: res.rejected, short: res.short, lengthChecked: res.lengthChecked,
                   extended: res.extended, bridged: res.bridged, bridgedLength: res.bridgedLength,
                   crossDropped: res.crossDropped || 0, crossRatios: res.crossRatios || [], crossFaint: res.crossFaint || 0,
+                  crossStar: res.crossStar || 0,
                   geoAdded: res.geoAdded || 0, geoPartial: res.geoPartial || 0,
                   geoExtended: res.geoExtended || 0, geoExtendedLength: res.geoExtendedLength || 0,
                   geoLines: ( res.probes || [] ).filter( function( p ) { return p.geoPass; } ).map( function( p )
@@ -3047,6 +3268,7 @@ var StarlinkSweeperMaskEngine = ( function()
          var c = {}, a = t.theta * Math.PI / 180, cs = Math.cos( a ), sn = Math.sin( a );
          for ( var kc in t ) c[kc] = t[kc];
          c.versions = undefined;
+         c.alternatives = undefined;            // versions of the whole line, not of this piece
          c.cutAway = false;                     // a piece of a line cut is a line of its own
          c.pieces = [];
          for ( var pi = 0; pi < t.pieces.length; ++pi )
@@ -3065,10 +3287,73 @@ var StarlinkSweeperMaskEngine = ( function()
                         half: 0.5 * ( c.uEnd - c.uStart ) * nn, angle: t.geometry.angle };
          return c;
       };
+      var showingVersions = function( versions, ref, margin )
+      {
+         // a version of a trail found on another grid is followed on its own grid, where a faint
+         // stretch of noise may pass for the trail running on: what it adds past each end of the
+         // line as followed (ref) is kept only when that part, as a whole, stands at geoVersionK
+         // errors or more over its local background on the frame; a part that does not is cut
+         // off the version, and a version left adding nothing is dropped
+         var g = ref.geometry, out = [];
+         var shows = function( part )
+         {
+            if ( !part ) return false;
+            var hl = lineHeightLocal( det.data, det.w, det.h, lineProbe( [ part ], [ 0 ] ) );
+            return !!hl && hl.height >= d.geoVersionK * hl.err;
+         };
+         for ( var v = 0; v < versions.length; ++v )
+         {
+            var ver = versions[v], a = ver.theta * Math.PI / 180, cs = Math.cos( a ), sn = Math.sin( a );
+            var uA = -( g.x - g.half * g.ux ) * sn + ( g.y - g.half * g.uy ) * cs;
+            var uB = -( g.x + g.half * g.ux ) * sn + ( g.y + g.half * g.uy ) * cs;
+            var lo = Math.min( uA, uB ), hi = Math.max( uA, uB ), u0 = ver.uStart, u1 = ver.uEnd, adds = false;
+            if ( u0 < lo - margin )
+            {
+               if ( shows( clip( ver, u0, Math.floor( lo ) ) ) ) adds = true;
+               else u0 = Math.ceil( lo );
+            }
+            if ( u1 > hi + margin )
+            {
+               if ( shows( clip( ver, Math.ceil( hi ), u1 ) ) ) adds = true;
+               else u1 = Math.floor( hi );
+            }
+            if ( !adds )
+               continue;
+            var kept = ( u0 == ver.uStart && u1 == ver.uEnd ) ? ver : clip( ver, u0, u1 );
+            if ( kept ) out.push( kept );
+         }
+         return out;
+      };
       var judge = { crossK: d.crossK, crossSections: d.crossSections, geoShare: d.geoShare }, split = 0, splitPieces = 0;
       for ( var key = 0, nLines = r.trails.length; key < nLines; ++key )
       {
          var where = [], pr = probeOf( key, where ), sc = pr.sections, cut = [];
+         // the version found on the grid where the trail is strongest as a whole may measure worse
+         // section by section than one found on a neighbouring grid (a faint trail, a slightly
+         // different angle): when it does not show as an even thin trail, the other versions of the
+         // same decision are measured too, and the first one that does is judged instead
+         var tk0 = r.trails[key];
+         if ( tk0.alternatives && tk0.alternatives.length > 0 && !( pr.height >= d.crossK * pr.err &&
+              thinTrail( pr, judge ) && evenTrail( pr, judge ) ) )
+         {
+            for ( var av0 = 0; av0 < tk0.alternatives.length; ++av0 )
+            {
+               var alt = tk0.alternatives[av0], ak = {};
+               for ( var ka0 in alt ) ak[ka0] = alt[ka0];
+               ak.alternatives = [ tk0 ];
+               for ( var av1 = 0; av1 < tk0.alternatives.length; ++av1 )
+                  if ( av1 != av0 ) ak.alternatives.push( tk0.alternatives[av1] );
+               ak.versions = tk0.versions;
+               r.trails[key] = ak;
+               var wa = [], pa = probeOf( key, wa );
+               if ( pa.height >= d.crossK * pa.err && thinTrail( pa, judge ) && evenTrail( pa, judge ) )
+               {
+                  pr = pa; where = wa; sc = pa.sections;
+                  break;
+               }
+               r.trails[key] = tk0;
+            }
+         }
          // a line that stands out as a whole and shows on a part of its length only: the runs of
          // sections that show, each a line of its own
          if ( d.split && pr.height >= d.crossK * pr.err && thinTrail( pr, judge ) && !evenTrail( pr, judge ) )
@@ -3133,6 +3418,28 @@ var StarlinkSweeperMaskEngine = ( function()
             var more = extendTrail( c, det.data, det.w, det.h, seg, d.extendGap, d.extendK );
             if ( more > 0 )
                t.grown = { pieces: c.pieces, uStart: c.uStart, uEnd: c.uEnd, length: c.length, geometry: c.geometry, added: more };
+            // the same trail found on other grids, each followed past its ends too: the following
+            // goes segment by segment and stops after a few failed ones, so on a faint broken end
+            // where it starts decides how far it goes. A version that goes further than the line
+            // (as followed) is masked with it, on its own grid
+            var alts = t.alternatives || [], reach = more > 0 ? c : t;
+            t.grownVersions = [];
+            for ( var av = 0; av < alts.length; ++av )
+            {
+               var al = alts[av], ac = {};
+               for ( var ka in al ) ac[ka] = al[ka];
+               ac.pieces = [];
+               for ( var ap = 0; ap < al.pieces.length; ++ap )
+                  ac.pieces.push( { u0: al.pieces[ap].u0, u1: al.pieces[ap].u1, dLo: al.pieces[ap].dLo, dHi: al.pieces[ap].dHi } );
+               if ( extendTrail( ac, det.data, det.w, det.h, seg, d.extendGap, d.extendK ) > 0 )
+               {
+                  ac.alternatives = undefined;
+                  ac.versions = undefined;
+                  t.grownVersions.push( ac );
+               }
+            }
+            t.grownVersions = furthestVersions( showingVersions( t.grownVersions, reach, 0.25 * seg ), reach, 0.25 * seg );
+            t.alternatives = undefined;
          }
       }
       return { trails: r.trails, reported: r.rejected.length, probes: probes, scale: frameScale( det.data ),
@@ -3353,6 +3660,67 @@ var StarlinkSweeperMaskEngine = ( function()
       return { theta: theta, sky: sky, from: from };
    }
 
+   function furthestVersions( cands, ref, margin )
+   {
+      // Of the trails cands lying on the line of ref, the one that reaches
+      // furthest past each end of ref, when more than margin px past it (as
+      // StarlinkSweeperMaskCore's extendsBeyond): at most two versions, one per
+      // end. The others add only width.
+      var r = ref.geometry, best = [ null, null ], over = [ margin, margin ];
+      for ( var q = 0; q < cands.length; ++q )
+      {
+         var g = cands[q].geometry, c = ( g.x - r.x ) * r.ux + ( g.y - r.y ) * r.uy;
+         var h = g.half * Math.abs( g.ux * r.ux + g.uy * r.uy ), hi = c + h - r.half, lo = -r.half - ( c - h );
+         if ( hi > over[0] ) { over[0] = hi; best[0] = cands[q]; }
+         if ( lo > over[1] ) { over[1] = lo; best[1] = cands[q]; }
+      }
+      var out = [];
+      if ( best[0] ) out.push( best[0] );
+      if ( best[1] && best[1] !== best[0] ) out.push( best[1] );
+      return out;
+   }
+
+   function longerOnTrail( a, own, opt )
+   {
+      // a: a line of the belt search lying on the trails of own (alreadyFound),
+      // with what following it past its ends gave (a.grown, a.grownVersions).
+      // Each of those that reaches more than a quarter segment past an end of
+      // the trail of own it lies on becomes a version of that trail (masked with
+      // it, on its own grid). Returns the number of versions added.
+      var seg = ( opt.geoDetect && opt.geoDetect.segment > 0 ) ? opt.geoDetect.segment : StarlinkSweeperMaskCore.DEFAULTS.segment;
+      var cands = [];
+      if ( a.grown )
+      {
+         var c = {};
+         for ( var k in a ) c[k] = a[k];
+         c.pieces = a.grown.pieces; c.uStart = a.grown.uStart; c.uEnd = a.grown.uEnd;
+         c.length = a.grown.length; c.geometry = a.grown.geometry;
+         c.grown = null; c.grownVersions = null; c.versions = undefined; c.alternatives = undefined;
+         cands.push( c );
+      }
+      if ( a.grownVersions ) cands = cands.concat( a.grownVersions );
+      if ( cands.length == 0 )
+         return 0;
+      // the trail of own that a lies on: the one holding most of its points
+      var ga = a.geometry, best = null, most = 0;
+      for ( var o = 0; o < own.length; ++o )
+      {
+         var gb = own[o].geometry, on = 0;
+         for ( var i = 0; i < 21; ++i )
+         {
+            var u = ga.half * ( i / 10 - 1 ), dx = ga.x + u * ga.ux - gb.x, dy = ga.y + u * ga.uy - gb.y;
+            if ( Math.abs( -dx * gb.uy + dy * gb.ux ) <= 0.5 * Math.max( a.width, own[o].width ) + 8 &&
+                 Math.abs( dx * gb.ux + dy * gb.uy ) <= gb.half + 16 ) ++on;
+         }
+         if ( on > most ) { most = on; best = own[o]; }
+      }
+      if ( !best )
+         return 0;
+      var more = furthestVersions( cands, best, 0.25 * seg );
+      if ( more.length > 0 ) best.versions = ( best.versions || [] ).concat( more );
+      return more.length;
+   }
+
    function alreadyFound( a, own )
    {
       // Whether trail a lies on the trails of own (found by the scan): at
@@ -3438,7 +3806,7 @@ var StarlinkSweeperMaskEngine = ( function()
                                detect: geoOptions( opt ), levels: geoLevels( opt ), binning: opt.binning, geoSpeed: opt.geoSpeed,
                                crossSection: opt.crossSection, extend: opt.geoExtend, extendK: opt.extendK,
                                extendGap: opt.extendGap, split: opt.geoSplit, crossK: opt.crossK,
-                               crossSections: opt.crossSections, geoShare: opt.geoShare };
+                               crossSections: opt.crossSections, geoShare: opt.geoShare, geoVersionK: opt.geoVersionK };
       for ( var i = 0; i < frames.length; ++i ) gpaths.push( paths[frames[i]] );
       var n = Math.min( nth, gpaths.length ), pool = null, added = 0, hit = {}, hits = 0, T0 = Date.now();
       var cutLines = 0, cutPieces = 0;
@@ -3496,7 +3864,14 @@ var StarlinkSweeperMaskEngine = ( function()
                   if ( !alreadyFound( g.trails[pr.trails[t]], own ) ) fresh = true;
                }
                if ( !fresh )
+               {
+                  // already masked by the scan: but the line may have been followed further than
+                  // the scan's trail past one of its ends (faint, broken end: how far the following
+                  // goes depends on where it starts), and that part is masked with the scan's trail
+                  for ( var t3 = 0; t3 < pr.trails.length; ++t3 )
+                     longerOnTrail( g.trails[pr.trails[t3]], own, opt );
                   continue;
+               }
                var idx = [];
                for ( var t2 = 0; t2 < pr.trails.length; ++t2 )
                {
@@ -3603,6 +3978,116 @@ var StarlinkSweeperMaskEngine = ( function()
       return kept;
    }
 
+   function groupSky( paths, opt, nth )
+   {
+      // Fixed sky of a registered group at the scale of the scan: the median
+      // of opt.skyFrames frames spread over the group (StarlinkSweeperScan
+      // .fixedSky), {data, known, w, h, frames}, or null when it is not asked,
+      // not possible or stopped (the log says why): the frames are then
+      // scanned as they are.
+      if ( !opt.fixedSky )
+         return null;
+      if ( !opt.crossCheck )
+      {
+         opt.log( "fixed sky not removed before the scan: it needs the comparison with the other frames" );
+         return null;
+      }
+      var least = Math.max( opt.skyMinFrames, opt.crossMinFrames );
+      if ( paths.length < least )
+      {
+         opt.log( "fixed sky not removed before the scan: " + paths.length + " frame(s) in the group, at least " +
+                  least + " needed" );
+         return null;
+      }
+      var T0 = Date.now(), m = Math.min( paths.length, Math.max( opt.skyFrames, least ) ), refs = [];
+      for ( var j = 0; j < m; ++j )
+         refs.push( paths[m > 1 ? Math.round( j * ( paths.length - 1 ) / ( m - 1 ) ) : 0] );
+      var n = Math.min( nth, refs.length ), pool = null, frames = [], invalids = [], w = 0, h = 0;
+      try
+      {
+         if ( n > 1 )
+            pool = detectionPool( refs, {}, n, function()
+            {
+               if ( opt.onProgress ) opt.onProgress();
+               return !!( opt.abort && opt.abort() );
+            }, scanFrame );
+         for ( var i = 0; i < refs.length; ++i )
+         {
+            var r = null;
+            if ( opt.abort && opt.abort() )
+               return null;
+            if ( pool )
+               try { r = pool.result( i ); } catch ( e ) { r = null; }
+            if ( r === false )
+               return null;
+            if ( !r )
+               try
+               {
+                  var fr = readFrame( refs[i] );
+                  var b8 = StarlinkSweeperScan.binMeanNoData( fr.data, fr.width, fr.height, StarlinkSweeperScan.FINE_BIN );
+                  r = { data: b8.data, invalid: b8.invalid, w: b8.w, h: b8.h };
+               }
+               catch ( e2 )
+               {
+                  opt.log( "** " + baseName( refs[i] ) + " not read for the fixed sky: " + e2.message );
+                  continue;
+               }
+            if ( frames.length == 0 ) { w = r.w; h = r.h; }
+            if ( r.w != w || r.h != h )
+            {
+               opt.log( "** fixed sky not removed before the scan: frames of different sizes (not registered together)" );
+               return null;
+            }
+            frames.push( r.data );
+            invalids.push( r.invalid );
+         }
+      }
+      finally
+      {
+         if ( pool ) pool.stop();
+      }
+      if ( frames.length < least )
+      {
+         opt.log( "** fixed sky not removed before the scan: " + frames.length + " frame(s) read, at least " + least + " needed" );
+         return null;
+      }
+      var sky = StarlinkSweeperScan.fixedSky( frames, invalids, w * h );
+      opt.log( "fixed sky of the group (median of " + frames.length + " frames) removed from each frame before the scan (" +
+               ( ( Date.now() - T0 ) / 1000 ).toFixed( 1 ) + " s)" );
+      if ( sky.thin > 0 )
+         opt.log( "   " + ( 100 * sky.thin / ( w * h ) ).toFixed( 2 ) + "% of the field covered by fewer than " +
+                  StarlinkSweeperScan.SKY_MIN_FRAMES + " of these frames: left out of the scan there" );
+      return { data: sky.data, known: sky.known, w: w, h: h, frames: frames.length };
+   }
+
+   function dropStarLines( found )
+   {
+      // The lines of the scan on a saturated star (fixed sky removed) that
+      // were not judged by the comparison with the other frames are not
+      // masked: used when that comparison was not made. Returns their number.
+      var dropped = 0;
+      for ( var f = 0; f < found.length; ++f )
+      {
+         if ( !found[f] ) continue;
+         var rs = found[f].result, probes = rs.probes || [], drop = {}, any = false;
+         for ( var k = 0; k < probes.length; ++k )
+            if ( probes[k].star && !probes[k].geoPass && probes[k].state != "trail" )
+            {
+               for ( var t = 0; t < probes[k].trails.length; ++t ) drop[probes[k].trails[t]] = true;
+               probes[k].state = "star";
+               any = true;
+               ++dropped;
+            }
+         if ( !any ) continue;
+         var keep = [];
+         for ( var t2 = 0; t2 < rs.trails.length; ++t2 )
+            if ( !drop[t2] ) keep.push( rs.trails[t2] );
+         rs.trails = keep;
+         rs.crossStar = ( rs.crossStar || 0 ) + 1;
+      }
+      return dropped;
+   }
+
    function detectHere( path, opt )
    {
       // Detection of one frame in the main thread (as frameDetection).
@@ -3636,8 +4121,10 @@ var StarlinkSweeperMaskEngine = ( function()
       // of the scan first (belt false), then, once the search along the belt
       // has added its own, those lines alone (belt true). Returns {lines,
       // dropped, faint, frames} or null when the check is skipped (the log
-      // says why).
-      var T0 = Date.now(), frames = [], lines = [], faint = [], inBelt = 0, unknown = 0, geo = 0;
+      // says why). A line of the scan on a saturated star (fixed sky removed,
+      // probe.star) is compared in every case, and not masked when it cannot
+      // be (dropStarLines when the check is skipped).
+      var T0 = Date.now(), frames = [], lines = [], faint = [], inBelt = 0, unknown = 0, geo = 0, stars = [];
       for ( var f = 0; f < found.length; ++f )
          if ( found[f] ) frames.push( f );
       for ( var i = 0; i < frames.length; ++i )
@@ -3669,19 +4156,23 @@ var StarlinkSweeperMaskEngine = ( function()
                }
                continue;
             }
-            if ( nearBelt )
+            if ( nearBelt && !pk.star )
             {
                // found by the scan where the field may hold the geostationary belt: masked
                ++uncompared;
                continue;
             }
-            if ( pk.geo )
+            if ( pk.geo && !pk.star )
             {
                ++geo;                                   // a whole geostationary trail: masked
                continue;
             }
             if ( !( res.scale > 0 && pk.height == pk.height && pk.err > 0 ) )
+            {
+               if ( pk.star )
+                  stars.push( { frame: frames[i], probe: k } );   // on a saturated star and not measurable: not masked
                continue;                                // not measured on its frame: kept
+            }
             if ( thinTrail( pk, opt ) )
                lines.push( { frame: frames[i], probe: k, height: pk.height / res.scale,
                              line: { segments: pk.segments, hw: pk.hw } } );
@@ -3701,7 +4192,7 @@ var StarlinkSweeperMaskEngine = ( function()
                   "found by the scan are not compared with the other frames, all masked (add DEC, FOCALLEN and XPIXSZ)" );
       if ( geo > 0 )
          opt.log( geo + " whole geostationary trail(s) masked without comparison" );
-      if ( lines.length == 0 && faint.length == 0 )
+      if ( lines.length == 0 && faint.length == 0 && stars.length == 0 )
          return { lines: 0, dropped: 0, faint: 0, frames: 0 };
       if ( frames.length < opt.crossMinFrames )
       {
@@ -3777,6 +4268,15 @@ var StarlinkSweeperMaskEngine = ( function()
          var ff = found[faint[i3].frame].result;
          ff.crossFaint = ( ff.crossFaint || 0 ) + 1;
       }
+      var starDrop = function( f, k )
+      {
+         dropLine( f, k );
+         found[f].result.probes[k].state = "star";
+         found[f].result.crossStar = ( found[f].result.crossStar || 0 ) + 1;
+      };
+      for ( var i4 = 0; i4 < stars.length; ++i4 )
+         starDrop( stars[i4].frame, stars[i4].probe );
+      var alone = 0;
       for ( var l2 = 0; l2 < lines.length; ++l2 )
       {
          var L = lines[l2], v = [];
@@ -3793,12 +4293,29 @@ var StarlinkSweeperMaskEngine = ( function()
          if ( v.length < opt.crossMinFrames - 1 )
          {
             pl.state = "alone";
+            if ( pl.star )
+            {
+               starDrop( L.frame, L.probe );            // on a saturated star and not compared: not masked
+               ++alone;
+            }
             continue;                                   // too few frames with data along the line: kept
          }
          var ratio = lowQuartile( v ) / L.height;
          var limit = pl.geoPass ? opt.geoRatio : opt.crossRatio;
          pl.ratio = ratio;
          pl.state = ratio >= limit ? "sky" : "trail";
+         if ( pl.geoPass && pl.state == "sky" && opt.geoStandOut > 0 )
+         {
+            // a faint trail laid on a structure of the sky (nebula): the other frames show the
+            // structure along the line, a good part of the height of the trail, but the line stands
+            // out of them on its frame; a part of the sky does not (about as high on every frame)
+            var mid = v[Math.floor( 0.5 * ( v.length - 1 ) )];   // v sorted by lowQuartile
+            if ( L.height >= opt.geoStandOut * mid )
+            {
+               pl.state = "trail";
+               pl.standOut = true;
+            }
+         }
          if ( pl.geoPass && pl.state == "trail" )
          {
             // a real line of this frame alone; masked when it shows over most of its length. One that
@@ -3818,6 +4335,13 @@ var StarlinkSweeperMaskEngine = ( function()
                      fr.geoExtendedLength = ( fr.geoExtendedLength || 0 ) + kt.grown.added * opt.binning;
                      kt.grown = null;
                   }
+                  // versions from other grids followed further: masked with the trail
+                  if ( kt.grownVersions && kt.grownVersions.length > 0 )
+                  {
+                     kt.versions = ( kt.versions || [] ).concat( kt.grownVersions );
+                     fr.geoExtendedVersions = ( fr.geoExtendedVersions || 0 ) + kt.grownVersions.length;
+                  }
+                  kt.grownVersions = null;
                }
             else
             {
@@ -3826,7 +4350,7 @@ var StarlinkSweeperMaskEngine = ( function()
             }
          }
          ( fr.crossRatios = fr.crossRatios || [] ).push( Math.round( 100 * ratio ) / 100 );
-         if ( ratio >= limit )
+         if ( pl.state == "sky" )                       // not a line standing out of the others (geoStandOut)
          {
             dropLine( L.frame, L.probe );
             fr.crossDropped = ( fr.crossDropped || 0 ) + 1;
@@ -3857,6 +4381,8 @@ var StarlinkSweeperMaskEngine = ( function()
                   " (" + ( ( Date.now() - T0 ) / 1000 ).toFixed( 1 ) + " s)" );
       if ( faint.length > 0 )
          opt.log( ( belt ? "geostationary belt: " : "" ) + faint.length + " line(s) not showing as a thin trail on their frame, not masked" );
+      if ( stars.length + alone > 0 )
+         opt.log( ( stars.length + alone ) + " line(s) on a saturated star that could not be compared with the other frames, not masked" );
       return { lines: lines.length, dropped: dropped, faint: faint.length, frames: read };
    }
 
@@ -3884,6 +4410,8 @@ var StarlinkSweeperMaskEngine = ( function()
       var nth = threadCount( opt, paths ), pool = null;
       var found = [], results = [], failed = [], coverage = { count: null, frames: 0 }, masked = 0, bytes = 0, unchecked = 0;
       var stopped = false;
+      // 0. the fixed sky of the group, removed from each frame before the scan
+      opt.sky = groupSky( paths, opt, nth );
       // 1. detection of every frame
       if ( nth > 1 )
       {
@@ -3945,11 +4473,32 @@ var StarlinkSweeperMaskEngine = ( function()
          if ( found[fs] )
          {
             var rs0 = found[fs].result;
-            rs0.scanAngles = [];
-            for ( var ts = 0; ts < rs0.trails.length; ++ts ) rs0.scanAngles.push( rs0.trails[ts].geometry.angle );
+            rs0.scanAngles = rs0.plainAngles || [];
+            if ( !rs0.plainAngles )
+               for ( var ts = 0; ts < rs0.trails.length; ++ts ) rs0.scanAngles.push( rs0.trails[ts].geometry.angle );
          }
-      if ( opt.crossCheck && !stopped )
-         crossCheck( paths, found, opt, nth, false );
+      var compared = opt.crossCheck && !stopped ? crossCheck( paths, found, opt, nth, false ) : null;
+      if ( opt.sky )
+      {
+         var unfitted = 0, onStar = 0;
+         for ( var fq = 0; fq < found.length; ++fq )
+            if ( found[fq] )
+            {
+               if ( !found[fq].result.sky ) ++unfitted;
+               onStar += found[fq].result.onStar || 0;
+            }
+         if ( unfitted > 0 )
+            opt.log( "** fixed sky not fitted to " + unfitted + " frame(s): scanned as they are" );
+         if ( !compared )
+         {
+            var lost = dropStarLines( found );
+            if ( lost > 0 )
+               opt.log( lost + " line(s) on a saturated star not compared with the other frames, not masked" );
+         }
+         else if ( onStar > 0 )
+            opt.log( onStar + " line(s) of the scan on a saturated star: masked only when absent from the other frames" );
+         opt.sky = null;      // not needed any more
+      }
       // 3. near the geostationary belt, a second search along its direction, independent of the
       // scan: it adds the lines that the scan does not mask, compared in turn with the other frames
       var belt = null;
@@ -4037,6 +4586,7 @@ var StarlinkSweeperMaskEngine = ( function()
                         ( r.geoAdded > 0 ? ", " + r.geoAdded + " line(s) found along the geostationary belt" : "" ) +
                         ( r.crossDropped > 0 ? ", " + r.crossDropped + " line(s) found on the other frames not masked" : "" ) +
                         ( r.crossFaint > 0 ? ", " + r.crossFaint + " line(s) not showing as a thin trail not masked" : "" ) +
+                        ( r.crossStar > 0 ? ", " + r.crossStar + " line(s) on a saturated star not compared, not masked" : "" ) +
                         ( r.geoPartial > 0 ? ", ** " + r.geoPartial + " line(s) showing on a part of their length only not " +
                           "masked (unsure)" : "" ) +
                         " (scan score " + r.score.toFixed( 1 ) + ", " + r.seconds.toFixed( 1 ) + " s)" );
