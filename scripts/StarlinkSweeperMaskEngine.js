@@ -43,7 +43,7 @@ var StarlinkSweeperMaskEngine = ( function()
 {
    "use strict";
 
-   var VERSION = "2.1.1";
+   var VERSION = "2.1.2";
    var NO_SWAP_FILE = 0xFFFFFFFF;    // UndoFlag_NoSwapFile
    var MASK_HINTS = "compression-codec zlib+sh";
 

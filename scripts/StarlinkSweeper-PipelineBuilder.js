@@ -1474,12 +1474,22 @@ function StarlinkSweeperMaskCoreFactory()
          var coreWidth = medianInPlace( Float64Array.from( cores ), cores.length ), strength = 0;
          for ( var p1 = 0; p1 < peaks.length; ++p1 ) strength += peaks[p1];
          var jMid = 0.5 * ( pcs[0].j + pcs[pcs.length - 1].j );
-         var info = { theta: theta, centre: fit.a + fit.b * jMid, slope: fit.b / opt.segment,
-                      uCentre: g.segmentStart( 0 ) + jMid * opt.segment + 0.5 * ( opt.segment - 1 ),
-                      bend: fit.bend, coreWidth: coreWidth,
-                      width: medianInPlace( Float64Array.from( widths ), widths.length ),
-                      peak: Math.max.apply( null, peaks ), strength: strength, segments: span,
-                      uStart: g.segmentStart( pcs[0].j ), uEnd: g.segmentStart( pcs[pcs.length - 1].j ) + opt.segment - 1 };
+         // Built field by field, not as an object literal: with the object literal, the numbers of a
+         // trail (strength, centre...) were sometimes found replaced, after detect() had returned, by
+         // those of the next trail made, at random from run to run; built this way they are not.
+         var info = {};
+         info.theta = theta;
+         info.centre = fit.a + fit.b * jMid;
+         info.slope = fit.b / opt.segment;
+         info.uCentre = g.segmentStart( 0 ) + jMid * opt.segment + 0.5 * ( opt.segment - 1 );
+         info.bend = fit.bend;
+         info.coreWidth = coreWidth;
+         info.width = medianInPlace( Float64Array.from( widths ), widths.length );
+         info.peak = Math.max.apply( null, peaks );
+         info.strength = strength;
+         info.segments = span;
+         info.uStart = g.segmentStart( pcs[0].j );
+         info.uEnd = g.segmentStart( pcs[pcs.length - 1].j ) + opt.segment - 1;
          if ( fit.bend > opt.maxBend && merged[t].parts.length > 1 )
          {
             // collinear pieces that do not make one straight line (for instance
@@ -1867,7 +1877,7 @@ var StarlinkSweeperMaskEngine = ( function()
 {
    "use strict";
 
-   var VERSION = "2.1.1";
+   var VERSION = "2.1.2";
    var NO_SWAP_FILE = 0xFFFFFFFF;    // UndoFlag_NoSwapFile
    var MASK_HINTS = "compression-codec zlib+sh";
 

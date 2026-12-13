@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.2 (2026-12-13)
+
+Masks identical from run to run.
+
+* Two runs on the same frames always give the same masks; before, a few trails could be masked differently from one run to the next.
+
 ## 2.1.1 (2026-12-13)
 
 Faster masking along the geostationary belt.
