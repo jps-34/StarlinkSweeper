@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.1 (2026-12-13)
+
+Faster masking along the geostationary belt.
+
+* The search along the geostationary belt is faster, and the masks it makes are unchanged.
+* In small groups, a faint trail along the belt is masked along a greater part of its length.
+* If a working thread fails, its frame is processed again and the log says so.
+
 ## 2.1.0 (2026-12-12)
 
 More faint trails are masked.

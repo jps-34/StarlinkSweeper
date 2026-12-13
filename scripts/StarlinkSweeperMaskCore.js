@@ -453,7 +453,17 @@ function StarlinkSweeperMaskCoreFactory()
       if ( options ) for ( var key2 in options ) opt[key2] = options[key2];
 
       var g = new Grid( w, h, theta, opt.segment ), nd = g.nd, nseg = g.nseg;
-      var cm = cellMedians( img, g, opt );
+      // cellCache (set by a caller that detects on the same image at several
+      // core thresholds): the cell medians of a grid do not depend on the
+      // threshold, they are computed once per angle and only read afterwards
+      var cm, ck = opt.cellCache ? theta.toFixed( 9 ) + "/" + opt.segment + "/" + opt.minValid : null;
+      if ( ck !== null && opt.cellCache[ck] )
+         cm = opt.cellCache[ck];
+      else
+      {
+         cm = cellMedians( img, g, opt );
+         if ( ck !== null ) opt.cellCache[ck] = cm;
+      }
       var E = excessMap( cm.M, g, cm.sigPix, opt );
       var vals = [];
       for ( var o = 0; o < E.length; ++o ) if ( E[o] == E[o] ) vals.push( E[o] );

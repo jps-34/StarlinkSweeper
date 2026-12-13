@@ -1415,7 +1415,17 @@ function StarlinkSweeperMaskCoreFactory()
       if ( options ) for ( var key2 in options ) opt[key2] = options[key2];
 
       var g = new Grid( w, h, theta, opt.segment ), nd = g.nd, nseg = g.nseg;
-      var cm = cellMedians( img, g, opt );
+      // cellCache (set by a caller that detects on the same image at several
+      // core thresholds): the cell medians of a grid do not depend on the
+      // threshold, they are computed once per angle and only read afterwards
+      var cm, ck = opt.cellCache ? theta.toFixed( 9 ) + "/" + opt.segment + "/" + opt.minValid : null;
+      if ( ck !== null && opt.cellCache[ck] )
+         cm = opt.cellCache[ck];
+      else
+      {
+         cm = cellMedians( img, g, opt );
+         if ( ck !== null ) opt.cellCache[ck] = cm;
+      }
       var E = excessMap( cm.M, g, cm.sigPix, opt );
       var vals = [];
       for ( var o = 0; o < E.length; ++o ) if ( E[o] == E[o] ) vals.push( E[o] );
@@ -1857,7 +1867,7 @@ var StarlinkSweeperMaskEngine = ( function()
 {
    "use strict";
 
-   var VERSION = "2.1.0";
+   var VERSION = "2.1.1";
    var NO_SWAP_FILE = 0xFFFFFFFF;    // UndoFlag_NoSwapFile
    var MASK_HINTS = "compression-codec zlib+sh";
 
@@ -2490,7 +2500,7 @@ var StarlinkSweeperMaskEngine = ( function()
       return n >= Math.min( opt.crossSections, sc.length );
    }
 
-   function evenTrail( pk, opt )
+   function evenTrail( pk, opt, strict )
    {
       // A line found by the search along the belt must show over most of its
       // length: the section at the lower (1 - geoShare) quantile stands at
@@ -2501,10 +2511,11 @@ var StarlinkSweeperMaskEngine = ( function()
       // A line standing at crossK errors or more at both its ends is not one
       // of those (they show at one end, or in the middle): a faint trail that
       // fades on a stretch of its length (a brighter area of the sky, a star).
+      // strict: without that exception.
       var sc = ( pk.sections || [] ).slice();
       if ( sc.length == 0 )
          return true;                                   // the whole-line profile decides
-      if ( sc.length >= 2 && sc[0] >= opt.crossK && sc[sc.length - 1] >= opt.crossK )
+      if ( !strict && sc.length >= 2 && sc[0] >= opt.crossK && sc[sc.length - 1] >= opt.crossK )
          return true;
       sc.sort( function( a, b ) { return a - b; } );
       return sc[Math.floor( ( 1 - opt.geoShare ) * ( sc.length - 1 ) )] >= opt.crossK;
@@ -2873,6 +2884,9 @@ var StarlinkSweeperMaskEngine = ( function()
       // single frame; otherwise opt.threads or the setting, and when it is 0
       // (automatic) as many as the processors and the available memory permit
       // (a frame read in full, its detection images and buffers per thread).
+      // Not limited to the number of frames: the search along the belt runs
+      // one task per frame and direction, and each queue starts no more
+      // threads than it has tasks.
       if ( typeof Thread === "undefined" || paths.length < 2 )
          return 1;
       var n = opt.threads;
@@ -2897,13 +2911,22 @@ var StarlinkSweeperMaskEngine = ( function()
          }
          catch ( e ) {}
       }
-      return Math.max( 1, Math.min( Math.round( n ), paths.length ) );
+      return Math.max( 1, Math.round( n ) );
    }
 
-   function detectionPool( paths, data, n, idle, body )
+   function threadFailed( opt, path, what, e )
+   {
+      // A thread that throws is run again in the main thread, on one core:
+      // said in the log, so that a slow run can be told from a failing one.
+      opt.log( "** " + baseName( path ) + ": " + what + " thread failed (" + e.message +
+               "), run again in the main thread" );
+   }
+
+   function detectionPool( paths, data, n, idle, body, each )
    {
       // Runs body (frameDetection by default) on paths[i] on up to n threads
-      // at a time, in the order of i. result( i ) waits for frame i (calling
+      // at a time, in the order of i; each[i], when given, adds its own keys
+      // to the data of task i. result( i ) waits for frame i (calling
       // idle() meanwhile) and returns its result, false when idle() returns
       // true (stop requested), or throws its error. stop() aborts and joins
       // the running threads: it must be called in every case.
@@ -2923,6 +2946,7 @@ var StarlinkSweeperMaskEngine = ( function()
             var d = {};
             for ( var key in data ) d[key] = data[key];
             d.path = paths[next];
+            if ( each ) for ( var key2 in each[next] ) d[key2] = each[next][key2];
             var t = new Thread( src, d );
             t.start();
             running.push( { thread: t, index: next++ } );
@@ -3242,7 +3266,9 @@ var StarlinkSweeperMaskEngine = ( function()
       // spikes of bright stars, and a trail in line with one must not be judged with it
       // at each core threshold in turn (d.levels, highest first): a line lying on one found at a
       // higher threshold is not added again
+      // the cell medians of each grid are shared by the thresholds (same image, same grids)
       var levels = d.levels && d.levels.length > 0 ? d.levels : [ dopt.coreK ], r = { trails: [], rejected: [] }, probes = [];
+      if ( levels.length > 1 ) dopt.cellCache = {};
       for ( var lv = 0; lv < levels.length; ++lv )
       {
          if ( levels[lv] !== undefined ) dopt.coreK = levels[lv];
@@ -3252,6 +3278,7 @@ var StarlinkSweeperMaskEngine = ( function()
                r.trails.push( rl.trails[ti] );
          if ( lv == 0 ) r.rejected = rl.rejected;
       }
+      dopt.cellCache = undefined;
       var probeOf = function( key, where )
       {
          var pr = lineProbe( r.trails, [ key ] ), hl = lineHeightLocal( det.data, det.w, det.h, pr );
@@ -3355,8 +3382,12 @@ var StarlinkSweeperMaskEngine = ( function()
             }
          }
          // a line that stands out as a whole and shows on a part of its length only: the runs of
-         // sections that show, each a line of its own
-         if ( d.split && pr.height >= d.crossK * pr.err && thinTrail( pr, judge ) && !evenTrail( pr, judge ) )
+         // sections that show, each a line of its own. A line that shows at both its ends is judged
+         // whole; the runs that show serve only to follow it further (see below)
+         var bothEnds = false;
+         if ( d.split && pr.height >= d.crossK * pr.err && thinTrail( pr, judge ) && !evenTrail( pr, judge, true ) )
+         {
+            bothEnds = evenTrail( pr, judge );
             for ( var i0 = 0; i0 < sc.length; )
             {
                if ( !( sc[i0] >= d.crossK ) ) { ++i0; continue; }
@@ -3366,6 +3397,25 @@ var StarlinkSweeperMaskEngine = ( function()
                   cut.push( { u0: where[i0].u0, u1: where[i1].u1 } );
                i0 = i1 + 1;
             }
+         }
+         if ( cut.length > 0 && bothEnds )
+         {
+            // a faint trail that fades on a stretch of its length: judged and masked whole, and its
+            // pieces followed past their ends as versions of it (a piece may go further than the
+            // whole line, where following starts decides how far it goes on a faint broken end)
+            var tw = r.trails[key];
+            tw.pieceVersions = [];
+            for ( var cw = 0; cw < cut.length; ++cw )
+            {
+               var pw = clip( tw, cut[cw].u0, cut[cw].u1 );
+               if ( pw )
+               {
+                  pw.pieceVersions = undefined;
+                  tw.pieceVersions.push( pw );
+               }
+            }
+            cut = [];
+         }
          if ( cut.length == 0 )
          {
             probes.push( pr );
@@ -3422,7 +3472,7 @@ var StarlinkSweeperMaskEngine = ( function()
             // goes segment by segment and stops after a few failed ones, so on a faint broken end
             // where it starts decides how far it goes. A version that goes further than the line
             // (as followed) is masked with it, on its own grid
-            var alts = t.alternatives || [], reach = more > 0 ? c : t;
+            var alts = ( t.alternatives || [] ).concat( t.pieceVersions || [] ), reach = more > 0 ? c : t;
             t.grownVersions = [];
             for ( var av = 0; av < alts.length; ++av )
             {
@@ -3440,6 +3490,7 @@ var StarlinkSweeperMaskEngine = ( function()
             }
             t.grownVersions = furthestVersions( showingVersions( t.grownVersions, reach, 0.25 * seg ), reach, 0.25 * seg );
             t.alternatives = undefined;
+            t.pieceVersions = undefined;
          }
       }
       return { trails: r.trails, reported: r.rejected.length, probes: probes, scale: frameScale( det.data ),
@@ -3808,95 +3859,104 @@ var StarlinkSweeperMaskEngine = ( function()
                                extendGap: opt.extendGap, split: opt.geoSplit, crossK: opt.crossK,
                                crossSections: opt.crossSections, geoShare: opt.geoShare, geoVersionK: opt.geoVersionK };
       for ( var i = 0; i < frames.length; ++i ) gpaths.push( paths[frames[i]] );
-      var n = Math.min( nth, gpaths.length ), pool = null, added = 0, hit = {}, hits = 0, T0 = Date.now();
+      var n = Math.min( nth, gpaths.length * thetas.length ), pool = null, added = 0, hit = {}, hits = 0, T0 = Date.now();
       var cutLines = 0, cutPieces = 0;
-      for ( var d = 0; d < thetas.length; ++d )
       try
       {
-         // one search per direction; a line found along an earlier one is not added again
-         data.theta = thetas[d];
-         pool = null;
+         // one search per frame and direction, all in one queue of threads (no wait between the
+         // directions); their results are taken direction by direction, frame by frame
          if ( n > 1 )
          {
-            var td = {};
+            var td = {}, tasks = [], each = [];
             for ( var key in data ) td[key] = data[key];
             td.thread = true;
-            pool = detectionPool( gpaths, td, n, function()
+            for ( var d0 = 0; d0 < thetas.length; ++d0 )
+               for ( var j0 = 0; j0 < gpaths.length; ++j0 )
+               {
+                  tasks.push( gpaths[j0] );
+                  each.push( { theta: thetas[d0] } );
+               }
+            pool = detectionPool( tasks, td, n, function()
             {
                if ( opt.onProgress ) opt.onProgress();
                return !!( opt.abort && opt.abort() );
-            }, geoSearch );
+            }, geoSearch, each );
          }
-         for ( var j = 0; j < frames.length; ++j )
+         for ( var d = 0; d < thetas.length; ++d )
          {
-            if ( opt.abort && opt.abort() )
-               return null;
-            var g = null;
-            if ( pool )
-               try { g = pool.result( j ); } catch ( e ) { g = null; }
-            if ( g === false )
-               return null;
-            if ( !g )
-               try
-               {
-                  var sd = {};
-                  for ( var key2 in data ) sd[key2] = data[key2];
-                  sd.path = gpaths[j];
-                  g = geoSearch( sd );
-               }
-               catch ( e2 )
-               {
-                  opt.log( "** " + baseName( gpaths[j] ) + " not searched along the belt: " + e2.message );
-                  continue;
-               }
-            var fd = found[frames[j]], res = fd.result;
-            if ( g.width != fd.width || g.height != fd.height )
-               continue;
-            var n0 = res.trails.length, map = {}, own = res.trails.slice( 0 ), count = 0;
-            res.probes = res.probes || [];
-            for ( var p = 0; p < g.probes.length; ++p )
+            // a line found along an earlier direction is not added again
+            data.theta = thetas[d];
+            for ( var j = 0; j < frames.length; ++j )
             {
-               // a line that the scan found and masks is not added again; one that the scan found too
-               // and left unmasked (at the same place on the other frames) is judged here on its own
-               var pr = g.probes[p], fresh = false;
-               for ( var t = 0; t < pr.trails.length && !fresh; ++t )
-               {
-                  if ( !alreadyFound( g.trails[pr.trails[t]], own ) ) fresh = true;
-               }
-               if ( !fresh )
-               {
-                  // already masked by the scan: but the line may have been followed further than
-                  // the scan's trail past one of its ends (faint, broken end: how far the following
-                  // goes depends on where it starts), and that part is masked with the scan's trail
-                  for ( var t3 = 0; t3 < pr.trails.length; ++t3 )
-                     longerOnTrail( g.trails[pr.trails[t3]], own, opt );
-                  continue;
-               }
-               var idx = [];
-               for ( var t2 = 0; t2 < pr.trails.length; ++t2 )
-               {
-                  var gi = pr.trails[t2];
-                  if ( map[gi] === undefined )
+               if ( opt.abort && opt.abort() )
+                  return null;
+               var g = null;
+               if ( pool )
+                  try { g = pool.result( d * gpaths.length + j ); } catch ( e ) { g = null; threadFailed( opt, gpaths[j], "belt search", e ); }
+               if ( g === false )
+                  return null;
+               if ( !g )
+                  try
                   {
-                     map[gi] = res.trails.length;
-                     g.trails[gi].geoPass = true;
-                     if ( g.trails[gi].splitOf !== undefined )
-                        g.trails[gi].splitOf = d + ":" + g.trails[gi].splitOf;   // one line of one search
-                     res.trails.push( g.trails[gi] );
-                     ++count;
+                     var sd = {};
+                     for ( var key2 in data ) sd[key2] = data[key2];
+                     sd.path = gpaths[j];
+                     g = geoSearch( sd );
                   }
-                  idx.push( map[gi] );
+                  catch ( e2 )
+                  {
+                     opt.log( "** " + baseName( gpaths[j] ) + " not searched along the belt: " + e2.message );
+                     continue;
+                  }
+               var fd = found[frames[j]], res = fd.result;
+               if ( g.width != fd.width || g.height != fd.height )
+                  continue;
+               var n0 = res.trails.length, map = {}, own = res.trails.slice( 0 ), count = 0;
+               res.probes = res.probes || [];
+               for ( var p = 0; p < g.probes.length; ++p )
+               {
+                  // a line that the scan found and masks is not added again; one that the scan found too
+                  // and left unmasked (at the same place on the other frames) is judged here on its own
+                  var pr = g.probes[p], fresh = false;
+                  for ( var t = 0; t < pr.trails.length && !fresh; ++t )
+                  {
+                     if ( !alreadyFound( g.trails[pr.trails[t]], own ) ) fresh = true;
+                  }
+                  if ( !fresh )
+                  {
+                     // already masked by the scan: but the line may have been followed further than
+                     // the scan's trail past one of its ends (faint, broken end: how far the following
+                     // goes depends on where it starts), and that part is masked with the scan's trail
+                     for ( var t3 = 0; t3 < pr.trails.length; ++t3 )
+                        longerOnTrail( g.trails[pr.trails[t3]], own, opt );
+                     continue;
+                  }
+                  var idx = [];
+                  for ( var t2 = 0; t2 < pr.trails.length; ++t2 )
+                  {
+                     var gi = pr.trails[t2];
+                     if ( map[gi] === undefined )
+                     {
+                        map[gi] = res.trails.length;
+                        g.trails[gi].geoPass = true;
+                        if ( g.trails[gi].splitOf !== undefined )
+                           g.trails[gi].splitOf = d + ":" + g.trails[gi].splitOf;   // one line of one search
+                        res.trails.push( g.trails[gi] );
+                        ++count;
+                     }
+                     idx.push( map[gi] );
+                  }
+                  pr.trails = idx;
+                  res.probes.push( pr );
                }
-               pr.trails = idx;
-               res.probes.push( pr );
+               if ( !( res.scale > 0 ) ) res.scale = g.scale;
+               res.geoAdded = ( d > 0 ? res.geoAdded || 0 : 0 ) + count;
+               fd.seconds += g.seconds;
+               added += count;
+               cutLines += g.split || 0;
+               cutPieces += g.splitPieces || 0;
+               if ( count > 0 && !hit[j] ) { hit[j] = true; ++hits; }
             }
-            if ( !( res.scale > 0 ) ) res.scale = g.scale;
-            res.geoAdded = ( d > 0 ? res.geoAdded || 0 : 0 ) + count;
-            fd.seconds += g.seconds;
-            added += count;
-            cutLines += g.split || 0;
-            cutPieces += g.splitPieces || 0;
-            if ( count > 0 && !hit[j] ) { hit[j] = true; ++hits; }
          }
       }
       finally
@@ -4017,7 +4077,7 @@ var StarlinkSweeperMaskEngine = ( function()
             if ( opt.abort && opt.abort() )
                return null;
             if ( pool )
-               try { r = pool.result( i ); } catch ( e ) { r = null; }
+               try { r = pool.result( i ); } catch ( e ) { r = null; threadFailed( opt, refs[i], "fixed sky", e ); }
             if ( r === false )
                return null;
             if ( !r )
@@ -4230,7 +4290,7 @@ var StarlinkSweeperMaskEngine = ( function()
             if ( opt.abort && opt.abort() )
                return null;
             if ( pool )
-               try { r = pool.result( j3 ); } catch ( e ) { r = null; }
+               try { r = pool.result( j3 ); } catch ( e ) { r = null; threadFailed( opt, refPaths[j3], "cross check", e ); }
             if ( r === false )
                return null;
             if ( !r )
@@ -4415,7 +4475,7 @@ var StarlinkSweeperMaskEngine = ( function()
       // 1. detection of every frame
       if ( nth > 1 )
       {
-         opt.log( "detection on " + nth + " threads" );
+         opt.log( "detection on " + Math.min( nth, paths.length ) + " threads" );
          pool = detectionPool( paths, detectData( opt ), nth, function()
          {
             if ( opt.onProgress ) opt.onProgress();
