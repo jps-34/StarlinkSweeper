@@ -23,7 +23,7 @@
 
 # StarlinkSweeper
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25494581.svg)](https://doi.org/10.5281/zenodo.25494581) [![First published](https://img.shields.io/badge/first%20published-2026--10--18-blue)](https://doi.org/10.5281/zenodo.25494582)
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25494581-blue)](https://doi.org/10.5281/zenodo.25494581) [![First published](https://img.shields.io/badge/first%20published-2026--10--18-blue)](https://doi.org/10.5281/zenodo.25494582)
 
 **Un script PixInsight qui trouve les brutes traversées par des traînées de satellites, pour les
 écarter de l'intégration.** Tu le pointes sur le dossier de tes brutes, tu lances le scan, tu
