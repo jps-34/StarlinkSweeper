@@ -23,7 +23,7 @@
 
 # StarlinkSweeper
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25494581.svg)](https://doi.org/10.5281/zenodo.25494581)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25494581.svg)](https://doi.org/10.5281/zenodo.25494581) [![First published](https://img.shields.io/badge/first%20published-2026--10--18-blue)](https://doi.org/10.5281/zenodo.25494582)
 
 **A PixInsight script that finds the light frames crossed by satellite trails, so you can leave
 them out of the integration.** Point it at the folder of your subs, scan, check each suspect frame
