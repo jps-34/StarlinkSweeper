@@ -23,6 +23,8 @@
 
 # StarlinkSweeper
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25494581.svg)](https://doi.org/10.5281/zenodo.25494581)
+
 **A PixInsight script that finds the light frames crossed by satellite trails, so you can leave
 them out of the integration.** Point it at the folder of your subs, scan, check each suspect frame
 on a preview with the trail drawn in red, then quarantine it or erase it. **With WBPP, you can also

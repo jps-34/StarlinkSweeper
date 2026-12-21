@@ -23,6 +23,8 @@
 
 # StarlinkSweeper
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25494581.svg)](https://doi.org/10.5281/zenodo.25494581)
+
 **Un script PixInsight qui trouve les brutes traversées par des traînées de satellites, pour les
 écarter de l'intégration.** Tu le pointes sur le dossier de tes brutes, tu lances le scan, tu
 vérifies chaque brute suspecte sur un aperçu avec la traînée tracée en rouge, puis tu la mets en
