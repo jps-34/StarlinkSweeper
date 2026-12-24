@@ -5,7 +5,7 @@
       <p>Add https://jps-34.github.io/StarlinkSweeper/ under Resources &gt; Updates &gt; Manage Repositories.</p>
    </description>
    <platform os="all" arch="noarch" version="1.9.6:1.9.99">
-      <package fileName="StarlinkSweeper-2.1.2-PI196.zip" sha1="4deb04a0bd7ac9bd4a67f1a862e840c412db40e6" type="script" releaseDate="20261213" serverURL="https://jps-34.github.io/StarlinkSweeper/">
+      <package fileName="StarlinkSweeper-2.1.2-PI196.zip" sha1="4deb04a0bd7ac9bd4a67f1a862e840c412db40e6" type="script" releaseDate="20261213" serverURL="https://cdn.jsdelivr.net/gh/jps-34/StarlinkSweeper@v2.1.2/docs/">
          <title>StarlinkSweeper 2.1.2 (PixInsight 1.9.6 and later)</title>
          <description>
             <p>Scans a folder tree of light frames (FITS / XISF) for satellite, Starlink train and aircraft trails, lists the affected frames with a score, shows each detection on a preview, and lets you quarantine (move to a &lt;folder&gt;_trails folder next to the scanned one) or erase them one by one with confirmation. With WBPP, the frames can be kept instead: the pipeline builder StarlinkSweeper-PipelineBuilder.js masks only the pixels of the trails, those of geostationary satellites included, in copies of the registered frames. Parallel scan on all the processors. Installs under Script &gt; JPS &gt; StarlinkSweeper.</p>
@@ -14,4 +14,4 @@
       </package>
    </platform>
 </xri>
-<Signature developerId="jps-34" timestamp="2026-12-13T17:56:01.185Z" encoding="Base64">dfQ/rGHdaN/obHG/7IknuS40iV9OWVD7Fqh/GdkPpRi88368Ii8eQdl4wpCsxe4uwMDvqgd8RwiOvNILPGVnDg==</Signature>
+<Signature developerId="jps-34" timestamp="2026-12-24T22:16:03.535Z" encoding="Base64">9moE+IewEBXk7xAa3f89eKbfe2rUuyy9FmKXAfS3eKKqTXxAx2jM3/rI9C7adFppIrcqRkC00F7nFJOXMKLaCg==</Signature>

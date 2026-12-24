@@ -54,6 +54,10 @@ events. Check every change with `tests/run_scan_pi.js` in series and with `threa
   `jps-34/StarlinkSweeper`, whose GitHub Pages site serves the PixInsight update repository from
   `docs/` (*Settings > Pages*, branch `main`, folder `/docs`):
   `https://jps-34.github.io/StarlinkSweeper/`.
+  `updates.xri` is served by GitHub Pages; its `serverURL` makes PixInsight download the archive from
+  jsDelivr, at the release tag, because jsDelivr publishes download counts and GitHub Pages does not.
+  Push `main` and the tag together: without the tag on GitHub the archive cannot be downloaded.
+  Counts: `https://data.jsdelivr.com/v1/stats/packages/gh/jps-34/StarlinkSweeper/versions`.
 
 ## 3. Signing (once and for all)
 
